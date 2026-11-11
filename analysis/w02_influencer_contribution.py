@@ -2,24 +2,34 @@
 
 원본(01_참가자_배포용/04_원본데이터)은 읽기만 하고, 결과는 analysis/output/ 에 따로 써요.
 
-계산 기준 (calculation_definitions 1.4 · data_dictionary 4항):
-  Net Revenue          = GMV - 반품환불액            (GMV 는 쿠폰 반영 후·VAT 제외)
-  Contribution Profit  = Net Revenue - COGS - 쿠폰 - 마케팅지출 - 채널수수료
-                         - 배송비 - 반품물류비
-  Marketing Spend      = mkt_ad_spend_ms.ad_cost_krw 전액 (인플루언서+퍼포먼스+오프라인)
-                         (influencer_fee_krw 는 ad_cost_krw 안에 포함돼 있어 따로 빼지 않아요)
-  Real ROAS            = Contribution Profit / Marketing Spend
-  COGS·수수료율·물류비 = mkt_cost_master_ms (SKU×채널 고정값), 캠페인 귀속 = 주문의 campaign_id
+계산 기준 — A05 5항 (구판 calculation_definitions 1.4 와 충돌하면 A05 가 우선):
+  Net Revenue          = GMV - 반품환불액   (GMV 는 원본 정의상 쿠폰 반영 후·VAT 제외)
+  Contribution Profit  = Net Revenue - 제품원가 - 마케팅비 - 채널수수료 - 출고물류비 - 반품물류비
+                         (각 한 번씩. 같은 주문에 쿠폰·환불을 다시 차감하지 않아요)
+  Marketing Spend      = mkt_ad_spend_ms.ad_cost_krw 합계 (인플루언서+퍼포먼스+오프라인)
+                         (influencer_fee_krw 는 ad_cost_krw 에 이미 포함돼 있어 다시 더하지 않아요)
+  명목 ROAS = GMV / Marketing Spend,  실질 ROAS = Contribution Profit / Marketing Spend
+  원가·수수료율·물류비 = mkt_cost_master_ms (SKU×채널 고정값)
 
-[참가자 가정]
-  A1. 주문 1행 = 1 EA 로 보고 제품원가·배송비를 주문당 1회 적용해요 (주문 파일에 수량 컬럼이 없어요).
-  A2. 채널수수료 = GMV × channel_fee_pct.
-  A3. 반품물류비는 반품된 주문에만 1회 적용해요.
-  A4. 쿠폰은 두 정의 문서가 모두 별도 차감 항목으로 적고 있어 정의 그대로 차감해요.
-      (GMV 가 이미 쿠폰 반영 후라 중복 차감 소지가 있어서, 쿠폰을 빼지 않은 값도 민감도로 함께 내요.)
+집계 기준:
+  - 모집단: 캠페인에 귀속된 주문 전체(mkt_orders_ms.campaign_id, last-click 7일 귀속값 그대로)
+  - 방식: 주문 기준 집단 + 기준일(2026-07-01)까지 확인된 해당 주문의 환불을 연결
+  - 마케팅비: 해당 인플루언서 캠페인에 귀속된 ad_cost_krw 전액 (기간은 출력에 표시)
 
-주의: 커머스 계열은 대표 표본이에요 (data_dictionary 6항). 결과는 비중·순위·방향으로만 쓰고,
-      전속계약 28억(풀스케일)과 곱하거나 절대금액으로 대사하지 않아요.
+[참가자 가정] — 원본에 없는 부분이라 명시해요 (A05 5항 요구)
+  A1. 주문 1행 = 1 EA. 제품원가·출고물류비를 주문당 1회 적용 (주문 파일에 수량 컬럼 없음).
+  A2. 채널수수료 = GMV × channel_fee_pct (매출 기준).
+  A3. 반품물류비는 환불된 주문에 1회 적용.
+  A4. 기본 시나리오는 환불 시 제품원가·채널수수료를 회수하지 않는다고 봐요
+      (회수 근거 자료가 없어 확정 사실로 가정하지 않음). 회수 가정은 아래 시나리오로만 비교해요.
+
+시나리오 (같은 데이터, 비용 가정만 다름):
+  base      : A1~A4 그대로
+  fee_back  : 환불 주문의 채널수수료를 돌려받는다고 가정 (수수료 = Net Revenue 기준)
+  cogs_back : 환불 주문의 제품원가를 회수(재판매 가능)한다고 가정
+
+주의: 커머스 계열은 대표 표본이에요 (A05 3항). 결과는 비중·순위·방향으로만 쓰고,
+      전속계약 28억(풀스케일)과 곱하거나 연간 예산에 곱해 확정 손익으로 제시하지 않아요.
 """
 import csv
 import os
@@ -28,6 +38,8 @@ from collections import defaultdict
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "01_참가자_배포용", "04_원본데이터", "02_masil")
 OUT = os.path.join(ROOT, "analysis", "output")
+AS_OF = "2026-07-01"
+SCENARIOS = ["base", "fee_back", "cogs_back"]
 
 
 def read(rel):
@@ -35,63 +47,91 @@ def read(rel):
         return list(csv.DictReader(f, delimiter="|"))
 
 
+def krw(v):
+    """NONE(해당 없음)은 0과 구분해야 하지만, 비용 합산에서는 '발생 없음'이라 0으로 더해요."""
+    return 0 if v == "NONE" else int(v)
+
+
 influencers = {r["influencer_id"]: r for r in read("master/m_influencer_ms.csv")}
 campaigns = {r["campaign_id"]: r for r in read("master/m_campaign_ms.csv")}
 cost = {(r["sku_id"], r["channel_id"]): r for r in read("marketing/mkt_cost_master_ms.csv")}
-refunds = {r["order_id"]: int(r["refund_amount_krw"]) for r in read("marketing/mkt_returns_ms.csv")}
+refunds = {r["order_id"]: r for r in read("marketing/mkt_returns_ms.csv")
+           if r["refund_completed_date"] < AS_OF}
 
-FIELDS = ["orders", "gmv", "refund", "cogs", "coupon", "channel_fee", "shipping",
-          "return_logistics", "returned_orders", "marketing_spend", "influencer_fee"]
+FIELDS = ["orders", "gmv", "refund", "returned_orders", "cogs", "cogs_refunded_orders",
+          "channel_fee", "channel_fee_refunded", "shipping", "return_logistics",
+          "marketing_spend", "influencer_fee"]
 agg = defaultdict(lambda: dict.fromkeys(FIELDS, 0))
+period = defaultdict(lambda: {"order_min": "9999", "order_max": "0000",
+                              "spend_min": "9999", "spend_max": "0000"})
 missing_cost = 0
 
 for o in read("marketing/mkt_orders_ms.csv"):
     camp = campaigns.get(o["campaign_id"])
     if camp is None:
         continue
-    a = agg[camp["influencer_id"]]
+    inf = camp["influencer_id"]
     c = cost.get((o["sku_id"], o["channel_id"]))
     if c is None:
         missing_cost += 1
         continue
+    a, p = agg[inf], period[inf]
     gmv = int(o["gmv_krw"])
+    fee = gmv * float(c["channel_fee_pct"]) / 100                # A2
     a["orders"] += 1
     a["gmv"] += gmv
-    a["coupon"] += int(o["coupon_discount_krw"])
-    a["cogs"] += int(c["product_cost_krw"])                      # A1
-    a["shipping"] += int(c["shipping_cost_krw"])                 # A1
-    a["channel_fee"] += gmv * float(c["channel_fee_pct"]) / 100  # A2
-    if o["order_id"] in refunds:
-        a["refund"] += refunds[o["order_id"]]
-        a["return_logistics"] += int(c["return_logistics_cost_krw"])  # A3
+    a["cogs"] += int(c["product_cost_krw"])                       # A1
+    a["shipping"] += int(c["shipping_cost_krw"])                  # A1
+    a["channel_fee"] += fee
+    p["order_min"] = min(p["order_min"], o["order_date"])
+    p["order_max"] = max(p["order_max"], o["order_date"])
+    rf = refunds.get(o["order_id"])
+    if rf:
+        amt = int(rf["refund_amount_krw"])
+        a["refund"] += amt
         a["returned_orders"] += 1
+        a["return_logistics"] += int(c["return_logistics_cost_krw"])  # A3
+        a["cogs_refunded_orders"] += int(c["product_cost_krw"])       # cogs_back 용
+        a["channel_fee_refunded"] += amt * float(c["channel_fee_pct"]) / 100  # fee_back 용
 
 for s in read("marketing/mkt_ad_spend_ms.csv"):
-    a = agg[campaigns[s["campaign_id"]]["influencer_id"]]
-    a["marketing_spend"] += int(s["ad_cost_krw"])
-    a["influencer_fee"] += 0 if s["influencer_fee_krw"] == "NONE" else int(s["influencer_fee_krw"])
+    inf = campaigns[s["campaign_id"]]["influencer_id"]
+    agg[inf]["marketing_spend"] += krw(s["ad_cost_krw"])
+    agg[inf]["influencer_fee"] += krw(s["influencer_fee_krw"])
+    p = period[inf]
+    p["spend_min"] = min(p["spend_min"], s["spend_date"])
+    p["spend_max"] = max(p["spend_max"], s["spend_date"])
+
+
+def contribution(a, scenario):
+    net_rev = a["gmv"] - a["refund"]
+    cogs = a["cogs"] - (a["cogs_refunded_orders"] if scenario == "cogs_back" else 0)
+    fee = a["channel_fee"] - (a["channel_fee_refunded"] if scenario == "fee_back" else 0)
+    return net_rev - cogs - a["marketing_spend"] - fee - a["shipping"] - a["return_logistics"]
+
 
 rows = []
 for inf_id, a in agg.items():
-    net_rev = a["gmv"] - a["refund"]
-    before_mkt = (net_rev - a["cogs"] - a["channel_fee"] - a["shipping"] - a["return_logistics"])
-    cp = before_mkt - a["coupon"] - a["marketing_spend"]
-    cp_no_coupon = before_mkt - a["marketing_spend"]  # A4 민감도
-    rows.append({
+    info, p = influencers[inf_id], period[inf_id]
+    spend = a["marketing_spend"]
+    r = {
         "influencer_id": inf_id,
-        "name": influencers[inf_id]["influencer_name"],
-        "tier": influencers[inf_id]["tier"],
-        "country": influencers[inf_id]["primary_country"],
-        "fee_type": influencers[inf_id]["fee_type"],
+        "name": info["influencer_name"],
+        "tier": info["tier"],
+        "country": info["primary_country"],
+        "fee_type": info["fee_type"],
+        "order_period": f"{p['order_min']}~{p['order_max']}",
+        "spend_period": f"{p['spend_min']}~{p['spend_max']}",
         **{k: round(v) for k, v in a.items()},
-        "net_revenue": net_rev,
-        "contribution_profit": round(cp),
-        "contribution_profit_no_coupon": round(cp_no_coupon),
-        "nominal_roas": a["gmv"] / a["marketing_spend"],
-        "real_roas": cp / a["marketing_spend"],
-        "real_roas_no_coupon": cp_no_coupon / a["marketing_spend"],
+        "net_revenue": a["gmv"] - a["refund"],
+        "nominal_roas": a["gmv"] / spend if spend else None,
         "return_rate": a["returned_orders"] / a["orders"],
-    })
+    }
+    for sc in SCENARIOS:
+        cp = contribution(a, sc)
+        r[f"cp_{sc}"] = round(cp)
+        r[f"real_roas_{sc}"] = cp / spend if spend else None
+    rows.append(r)
 
 total_spend = sum(r["marketing_spend"] for r in rows)
 total_gmv = sum(r["gmv"] for r in rows)
@@ -101,11 +141,12 @@ for r in rows:
 
 
 def rank(key):
-    for i, r in enumerate(sorted(rows, key=lambda r: r[key], reverse=True), 1):
+    ordered = sorted(rows, key=lambda r: (r[key] is None, -(r[key] or 0)))
+    for i, r in enumerate(ordered, 1):
         r["rank_" + key] = i
 
 
-for k in ["spend_share", "gmv", "contribution_profit", "real_roas", "real_roas_no_coupon"]:
+for k in ["spend_share", "gmv", *[f"cp_{s}" for s in SCENARIOS], *[f"real_roas_{s}" for s in SCENARIOS]]:
     rank(k)
 
 rows.sort(key=lambda r: r["rank_spend_share"])
@@ -115,14 +156,19 @@ with open(out_path, "w", encoding="utf-8-sig", newline="") as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), delimiter="|")
     w.writeheader()
     for r in rows:
-        w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
+        w.writerow({k: ("NONE" if v is None else f"{v:.4f}" if isinstance(v, float) else v)
+                    for k, v in r.items()})
 
-print(f"원가 매칭 실패 주문: {missing_cost}")
-print(f"{'인플루언서':<14}{'집행비중':>7}{'순위':>4} | {'GMV순위':>6} | {'공헌이익':>14}{'순위':>4} | "
-      f"{'실질ROAS':>8}{'순위':>4} | {'쿠폰미차감ROAS':>10}{'순위':>4} | {'반품률':>6}")
+print(f"기준일 {AS_OF} · 원가 매칭 실패 주문 {missing_cost}건 · 환불 연결 {sum(r['returned_orders'] for r in rows)}건")
+print(f"주문 기간 {min(p['order_min'] for p in period.values())}~{max(p['order_max'] for p in period.values())}"
+      f" · 광고비 기간 {min(p['spend_min'] for p in period.values())}~{max(p['spend_max'] for p in period.values())}\n")
+print(f"{'인플루언서':<16}{'집행비중':>8}{'순위':>4} {'GMV순위':>6} {'공헌이익(base)':>16}{'순위':>4}"
+      f" {'실질ROAS':>8}{'순위':>4} | {'fee_back':>8}{'순위':>4} {'cogs_back':>9}{'순위':>4} {'반품률':>7}")
 for r in rows:
-    print(f"{r['influencer_id']+' '+r['name']:<14}{r['spend_share']*100:6.1f}%{r['rank_spend_share']:>4} | "
-          f"{r['rank_gmv']:>6} | {r['contribution_profit']:>14,}{r['rank_contribution_profit']:>4} | "
-          f"{r['real_roas']:>8.2f}{r['rank_real_roas']:>4} | {r['real_roas_no_coupon']:>10.2f}"
-          f"{r['rank_real_roas_no_coupon']:>4} | {r['return_rate']*100:5.1f}%")
+    print(f"{r['influencer_id']+' '+r['name']:<16}{r['spend_share']*100:7.1f}%{r['rank_spend_share']:>4}"
+          f" {r['rank_gmv']:>6} {r['cp_base']:>16,}{r['rank_cp_base']:>4}"
+          f" {r['real_roas_base']:>8.2f}{r['rank_real_roas_base']:>4} |"
+          f" {r['real_roas_fee_back']:>8.2f}{r['rank_real_roas_fee_back']:>4}"
+          f" {r['real_roas_cogs_back']:>9.2f}{r['rank_real_roas_cogs_back']:>4}"
+          f" {r['return_rate']*100:6.1f}%")
 print(f"\n저장: {out_path}")
