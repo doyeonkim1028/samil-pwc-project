@@ -1,0 +1,4 @@
+name: ax-blackbean-pwc
+build:
+  deploy_method: static
+  static_output_dir: app
