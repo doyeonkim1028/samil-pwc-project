@@ -3,7 +3,7 @@
 ## 결과물
 | 항목 | 위치 |
 |---|---|
-| 제출용 앱 | axhub `ax-blackbean-ops` (lounge) — 서버 앱(docker) |
+| 제출용 앱 | axhub `ax-blackbean-ops` (lounge) — 서버 앱(docker) · https://ax-blackbean-ops-fspj.axhub.app |
 | 소스 | 이 저장소: `server.js`, `src/`(엔진·AI·시나리오), `public/`(화면), `data/app_data.json`(계산 결과) |
 | 설계 | `docs/w02_system_flow.md` (v0.6), 요약 `flow.md` |
 | 계산 | `analysis/w02_influencer_contribution.py` → `analysis/build_app_data.py` |

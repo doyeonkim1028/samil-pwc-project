@@ -16,7 +16,7 @@
 | 기준일 | 가상기업 기준일 **2026-07-01** (대회 일정과 구분) |
 | 선택 세계관 | **W02 인플루언서 계약과 캠페인 집행** |
 | 핵심 업무 | INF-001(혜인) 연간 전속계약 **갱신 통보 접수 → 성과 근거 → 판단 → 결재 상신 → 통보·기록 → 상태 갱신** |
-| 앱 | **제출용: axhub `ax-blackbean-ops`** (lounge, 서버 앱·docker, `server.js`) · 구 앱 `ax-blackbean-pwc` = v0.5 시뮬레이터 정적 사이트(더 이상 갱신 안 함) |
+| 앱 | **제출용: axhub `ax-blackbean-ops`** (lounge, 서버 앱·docker, `server.js`) · https://ax-blackbean-ops-fspj.axhub.app · 구 앱 `ax-blackbean-pwc` = v0.5 시뮬레이터 정적 사이트(더 이상 갱신 안 함) |
 
 ### W02 핵심 구조
 같은 날(**2026-07-17**)에 따로 움직이는 결정 3개를 하나로 묶는 문제예요.
