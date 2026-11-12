@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+.claude
+.codex
+.agents
+.axhub
+01_참가자_배포용
+analysis
+docs
+app

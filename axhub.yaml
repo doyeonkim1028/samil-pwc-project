@@ -1,4 +1,16 @@
-name: ax-blackbean-pwc
+version: axhub/v1
+name: ax-blackbean-ops
+runtime:
+  port: 3000
+  health_path: /healthz
 build:
-  deploy_method: static
-  static_output_dir: app
+  deploy_method: docker
+  dockerfile: Dockerfile
+env:
+  optional:
+    - name: LLM_API_KEY
+      scope: runtime
+    - name: LLM_MODEL
+      scope: runtime
+    - name: LLM_BASE_URL
+      scope: runtime
