@@ -1,8 +1,8 @@
 {
   "name": "ax-blackbean-ops",
-  "version": "0.6.0",
+  "version": "0.0.1",
   "private": true,
-  "description": "AX 인재전쟁 W02 — INF-001 전속계약 갱신 운영 시스템 (흐름 v0.6)",
+  "description": "AX 인재전쟁 — AI 기반 운영 시스템 (세계관 재선택 중)",
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node server.js",
