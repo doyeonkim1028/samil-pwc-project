@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>W07 판매장려금 운영 시스템</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <strong>W07 판매장려금 운영 시스템</strong>
+    <span class="muted" id="flowVer"></span>
+  </div>
+  <div class="date">
+    <span id="vdate"></span>
+    <button id="btnNextDay" title="가상 날짜를 다음 영업일로 넘겨요">다음 영업일 →</button>
+  </div>
+  <div class="who">
+    <label for="userSel">지금 역할</label>
+    <select id="userSel"></select>
+  </div>
+  <span id="aiBadge" class="badge"></span>
+  <details class="menu">
+    <summary>시연 도구</summary>
+    <div class="menu-body">
+      <label>시나리오 불러오기 (연습·재현용)</label>
+      <div class="row"><select id="scnSel"></select><button id="btnScn">불러오기</button></div>
+      <label>되돌리기 (시연용 — 실제 업무는 정정 사건으로 처리)</label>
+      <div class="row"><button id="btnUndo">마지막 사건 되돌리기</button><button id="btnRestore" title="직전 되돌리기·초기화·시나리오 불러오기 전 상태로 돌아가요">되돌리기 취소</button></div>
+      <div class="row"><select id="traceSel" style="max-width:240px"></select><button id="btnGoto">이 시점으로</button></div>
+      <div class="row">
+        <button id="btnReset">처음 상태로 초기화</button>
+        <a class="btn" href="/api/events" id="btnExport">사건 목록 내보내기</a>
+      </div>
+      <label>사건 목록 불러오기 (JSON)</label>
+      <input type="file" id="fileImport" accept="application/json">
+      <p class="muted small">본 시연은 화면에서 직접 입력하는 걸 권해요. 시나리오는 같은 계산 엔진에 사건을 다시 적용해요.</p>
+    </div>
+  </details>
+</header>
+
+<main>
+  <section class="metrics" id="metrics"></section>
+
+  <div class="grid">
+    <section class="panel">
+      <h2 id="inboxTitle">업무함</h2>
+      <div id="tasks"></div>
+    </section>
+    <aside class="panel">
+      <h2>사건 입력</h2>
+      <div id="eventPanel"></div>
+      <h2 class="mt">기존 방식과 비교</h2>
+      <div id="legacy"></div>
+    </aside>
+  </div>
+
+  <nav class="tabs" id="tabs"></nav>
+  <section class="panel" id="tabBody"></section>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
