@@ -565,7 +565,7 @@ Corevia는 대리점에 월 판매장려금을 줘요. 규칙은 **동일 관련
 ### 4단계 — 필수 시연 (정상 · 변경 · 정보 부족/거절)
 ### 5단계 — 제출 준비
 - [~] A04 양식 작성 (아래 4-4 항목 전부) — 제출 설명서 [docs/submission_A04.md](docs/submission_A04.md)(A04 1~6항, 자기점검 16개 중 ⚠ 2개: Gemini 키 미등록·운영 공지 미확인) · 발표·시연 대본 [docs/presentation_script.md](docs/presentation_script.md) (v0.15 기준, 2026-11-15)
-- [x] 시연 영상(정상·조건 변경·정보 부족/거절) — `demo_video/W07_시연_녹화.mp4`(4분 54초, 1080p, 자동 조작 연속 녹화 + Gemini TTS 해설, git 제외). 다시 만들기 도구 `demo_video/tools/`. 촬영 대본 [docs/demo_video_script.md](docs/demo_video_script.md)
+- [x] 시연 영상(정상·조건 변경·정보 부족/거절) — `demo_video/W07_시연_녹화.mp4`(7분 24초, 1080p, 자동 조작 연속 녹화 + Gemini TTS 해설, git 제외). 다시 만들기 도구 `demo_video/tools/`. 촬영 대본 [docs/demo_video_script.md](docs/demo_video_script.md)
 - [~] 제출 화면 설계 설명 문항 — 답안 [docs/design_explanation.md](docs/design_explanation.md)(기본·짧은·한 문단판, 글자 수 제한 확인 필요)
 - [ ] 원본·가정·합성·모의 구분, 실제 작동·모의 처리·설계 단계 구분
 - [ ] 자료·가정·설계 버전 기록

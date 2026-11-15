@@ -250,7 +250,7 @@ AX 인재전쟁 · 참가자 자료 v1.5(2026-10-29) A04 양식에 맞춰 작성
   - 설계: `docs/w07_system_flow.md`, `flow.md`
   - 실행 안내: `docs/run.md`
   - 시연 대본: `docs/presentation_script.md`
-  - 시연 영상: `demo_video/W07_시연_녹화.mp4`(4분 54초, 1080p, 자막 `.srt`). **실제 앱을 자동 브라우저 조작(Chrome DevTools Protocol)으로 돌리면서 연속 녹화**했어요. 커서가 업무함 버튼·역할 선택·탭을 실제로 눌러요. 해설 음성은 Gemini TTS, 해설 없는 처리 구간은 빨리 감고 화면에 `⏩ 빨리 감기` 표시, 장면마다 `실제 작동`/`모의 입력 → 실제 처리` 배지
+  - 시연 영상: `demo_video/W07_시연_녹화.mp4`(7분 24초, 1080p, 자막 `.srt`). **실제 앱을 자동 브라우저 조작(Chrome DevTools Protocol)으로 돌리면서 연속 녹화**했어요. 커서가 업무함 버튼·역할 선택·탭을 실제로 눌러요. 해설 음성은 Gemini TTS, 해설 없는 처리 구간은 빨리 감고 화면에 `⏩ 빨리 감기` 표시, 장면마다 `실제 작동`/`모의 입력 → 실제 처리` 배지
 - **개발 도구·버전, 의존성·설정, 실행 방법**
   - Node.js 20 이상(`package.json` engines), 외부 패키지 없음. Agentic coding(Claude Code)으로 개발했어요
   - 실행: `node server.js` → http://localhost:3000
