@@ -7,19 +7,29 @@ const AR = require('./ai_rules');
 function cfg() {
   return {
     key: process.env.LLM_API_KEY || '',
-    model: process.env.LLM_MODEL || 'gemini-2.5-flash',
+    model: process.env.LLM_MODEL || 'gemini-3.5-flash',
     base: (process.env.LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),
   };
 }
 function status() { const c = cfg(); return { enabled: !!c.key, model: c.model }; }
 
+// 무료 등급은 모델마다 하루 요청 수가 작아요. 한도 초과(429)·과부하(503)·제공 중단(404)이면 다음 모델로 넘어가요
+const FALLBACKS = () => (process.env.LLM_FALLBACK_MODELS || 'gemini-3.5-flash-lite,gemini-flash-lite-latest').split(',').map((x) => x.trim()).filter(Boolean);
 async function gemini(prompt, json) {
   const c = cfg();
   if (!c.key) throw new Error('LLM_API_KEY 없음');
+  const models = [c.model, ...FALLBACKS().filter((m) => m !== c.model)];
+  let last;
+  for (const model of models) {
+    try { return await geminiOnce(c, model, prompt, json); } catch (e) { last = e; if (!/HTTP (429|503|404)/.test(e.message)) throw e; }
+  }
+  throw last;
+}
+async function geminiOnce(c, model, prompt, json) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 25000);
   try {
-    const res = await fetch(`${c.base}/models/${encodeURIComponent(c.model)}:generateContent`, {
+    const res = await fetch(`${c.base}/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key },
       body: JSON.stringify({
@@ -58,7 +68,7 @@ JSON으로만 답해: {"items":[{"name":"목록의 이름 그대로","status":"�
     const missing = ai.items.filter((i) => i.status !== '제출').map((i) => i.name);
     const agrees = missing.length === rule.missing.length && missing.every((m) => rule.missing.includes(m));
     if (!agrees) return { source: 'rule', result: rule, note: `Gemini 대조 결과(누락 ${missing.length})가 첨부 목록과 달라 규칙 결과 사용` };
-    return { source: 'gemini', result: { ...rule, items: ai.items, candidate: rule.registryHint ? 'registry_error' : ai.candidate, relationStart: ai.relationStart || rule.relationStart, summary: ai.summary || rule.summary } };
+    return { source: 'gemini', result: { ...rule, items: ai.items, candidate: rule.registryHint ? 'registry_error' : (rule.candidate === 'same_owner' ? 'same_owner' : ai.candidate), relationStart: ai.relationStart || rule.relationStart, summary: ai.summary || rule.summary } };
   } catch (e) { return { source: 'rule', result: rule, note: `규칙 대체: ${e.message}` }; }
 }
 
@@ -73,6 +83,20 @@ JSON으로만 답해: {"changes":[{"agency":"D-000","field":"representative_name
     const ai = parseJson(text);
     const same = JSON.stringify((ai.changes || []).map((c) => [c.agency, c.field, c.from, c.to, c.effective])) === JSON.stringify(rule.changes.map((c) => [c.agency, c.field, c.from, c.to, c.effective]));
     return same ? { source: 'gemini', result: rule } : { source: 'rule', result: rule, note: 'Gemini 해석이 회신 원문 구조와 달라 규칙 결과 사용' };
+  } catch (e) { return { source: 'rule', result: rule, note: `규칙 대체: ${e.message}` }; }
+}
+
+// ⑬ 등기부 해석 — 대표자 동일인 판단에 쓰므로 규칙 결과와 같을 때만 Gemini로 표시
+async function parseRegistry(reply) {
+  const rule = AR.parseRegistry(reply);
+  try {
+    const text = await gemini(`${RULES}
+법인 등기부 확인 결과 글을 읽고 대리점별 대표이사 성명·생년을 뽑아.
+글: ${reply.text}
+JSON으로만 답해: {"records":{"D-000":{"rep":"성명","birth":"YYYY"}}}`, true);
+    const ai = parseJson(text);
+    const same = Object.keys(rule.records).every((k) => ai.records && ai.records[k] && ai.records[k].rep === rule.records[k].rep && String(ai.records[k].birth) === rule.records[k].birth);
+    return same ? { source: 'gemini', result: rule } : { source: 'rule', result: rule, note: 'Gemini 해석이 등기부 결과와 달라 규칙 결과 사용' };
   } catch (e) { return { source: 'rule', result: rule, note: `규칙 대체: ${e.message}` }; }
 }
 
@@ -125,4 +149,4 @@ async function draft(kind, ctx) {
   } catch (e) { return { source: 'rule', text: rule, note: `규칙 대체: ${e.message}` }; }
 }
 
-module.exports = { status, analyzeInquiry, parseHistory, parseCriteria, checkChange, draft };
+module.exports = { status, parseRegistry, analyzeInquiry, parseHistory, parseCriteria, checkChange, draft };

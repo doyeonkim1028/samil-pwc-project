@@ -33,6 +33,12 @@ function log(s, actor, text, kind = 'info') { s.log.push({ n: s.log.length + 1, 
 function nextId(s, prefix) { s.seq += 1; return `${prefix}-${String(s.seq).padStart(3, '0')}`; }
 
 // ───────────────────────── R1 관련자 그룹 (전이 연결)
+// R38(v0.14): 대표자는 이름만 같으면 "같은 사람으로 추정"해 일치로 봐요(보수적). 등기부로 다른 사람이 확인되면 일치가 아니에요
+function fieldMatch(a, b, f) {
+  if (a[f] !== b[f]) return false;
+  if (f === 'representative_name' && a.rep_key && b.rep_key && a.rep_key !== b.rep_key) return false;
+  return true;
+}
 function computeGroups(agMap, forced = []) {
   const ids = Object.keys(agMap).sort();
   const parent = {}; ids.forEach((i) => { parent[i] = i; });
@@ -42,8 +48,9 @@ function computeGroups(agMap, forced = []) {
   for (let i = 0; i < ids.length; i += 1) {
     for (let j = i + 1; j < ids.length; j += 1) {
       const a = agMap[ids[i]]; const b = agMap[ids[j]];
-      const matched = FIELDS.filter((f) => a[f] === b[f]);
-      if (matched.length >= 1) pairs.push({ a: a.id, b: b.id, matched });
+      const matched = FIELDS.filter((f) => fieldMatch(a, b, f));
+      const repUnverified = matched.includes('representative_name') && !(a.rep_key && b.rep_key);
+      if (matched.length >= 1) pairs.push({ a: a.id, b: b.id, matched, repUnverified });
       if (matched.length >= 2) union(a.id, b.id);
     }
   }
@@ -56,7 +63,7 @@ function computeGroups(agMap, forced = []) {
     const key = `G:${members.join(',')}`;
     const inner = pairs.filter((p) => members.includes(p.a) && members.includes(p.b));
     const fields = [...new Set(inner.flatMap((p) => p.matched))];
-    groups.push({ key, members, pairs: inner, fields });
+    groups.push({ key, members, pairs: inner, fields, repUnverified: inner.some((p) => p.repUnverified) });
     members.forEach((m) => { byAgency[m] = key; });
   });
   return { groups, byAgency };
@@ -77,7 +84,7 @@ function ledgerAt(s, period) {
   const ag = U.clone(s.ledger.agencies);
   const end = U.periodEnd(period);
   // 원장에 반영된 변경(9번 트랙)은 반영일부터 효력 → 그 달 말보다 뒤면 되돌려요(최근 것부터)
-  [...s.ledger.history].reverse().forEach((h) => { if (h.date > end) h.changes.forEach((c) => { if (ag[c.agency]) ag[c.agency][c.field] = c.from; }); });
+  [...s.ledger.history].reverse().forEach((h) => { if (h.date > end) h.changes.forEach((c) => { if (ag[c.agency] && c.field !== 'rep_key') ag[c.agency][c.field] = c.from; }); });
   s.ledger.past.forEach((c) => { if (c.effective > end && ag[c.agency]) ag[c.agency][c.field] = c.from; });
   return ag;
 }
@@ -154,7 +161,7 @@ function cycleUnits(s, base) {
     const key = unitKeyOf(G, r.agency);
     if (!units[key]) {
       const g = G.groups.find((x) => x.key === key);
-      units[key] = { key, isGroup: !!g, groupMembers: g ? g.members : [r.agency], fields: g ? g.fields : [], items: [], sum: 0 };
+      units[key] = { key, isGroup: !!g, groupMembers: g ? g.members : [r.agency], fields: g ? g.fields : [], pairs: g ? g.pairs : [], repUnverified: g ? g.repUnverified : false, items: [], sum: 0 };
     }
     units[key].items.push(r); units[key].sum += r.amount;
   });
@@ -162,6 +169,7 @@ function cycleUnits(s, base) {
     u.members = u.items.map((i) => i.agency);
     u.approverRole = u.sum > C.LIMIT ? 'sales_exec' : 'sales_support'; // R2·R3
     u.s1 = u.members.filter((a) => sig.s1Agencies.includes(a));
+    u.s1Records = sig.s1.filter((x) => u.groupMembers.includes(x.agency));
     u.rateSignal = u.members.filter((a) => rs.signal.includes(a));
     const cs = s.cases[u.key];
     u.validCase = !!(cs && cs.status === 'confirmed' && (!cs.validUntil || cs.validUntil >= s.date));
@@ -173,12 +181,61 @@ function cycleUnits(s, base) {
   }).sort((a, b) => (b.isGroup - a.isGroup) || a.key.localeCompare(b.key));
 }
 
-function requiredEvidence(unit) {
-  const keys = [...unit.fields];
-  if (unit.s1.length) keys.push('s1');
-  if (unit.isGroup) keys.push('start');
-  if (unit.rateSignal.length) keys.push('rate');
-  return keys.map((k) => ({ key: k, label: M.CHECKLIST[k].label, evidence: M.CHECKLIST[k].evidence }));
+// R12(v0.13): 가게마다 걸린 이유에 맞는 증빙만 요청해요. 두 가게가 함께 쓰는 증빙(공동 증빙)은 한쪽이 내면 둘 다 인정해요.
+const SHARED_EVIDENCE = new Set(['임대차·전대 계약서', '공간 구분 자료', '자금 관리 위탁 계약', '해당 계좌 명의 확인']);
+function agencyRequired(unit, ag) {
+  const sections = []; const shared = {};
+  const add = (key, label, names, partners) => {
+    sections.push({ key, label, evidence: names, partners: partners || [] });
+    names.forEach((n) => { if (SHARED_EVIDENCE.has(n) && partners && partners.length) shared[n] = [...new Set([...(shared[n] || []), ...partners])]; });
+  };
+  const mine = unit.pairs.filter((p) => p.a === ag || p.b === ag);
+  const partnersBy = (f) => mine.filter((p) => p.matched.includes(f)).map((p) => (p.a === ag ? p.b : p.a));
+  if (unit.isGroup) {
+    if (partnersBy('representative_name').length) add('representative_name', `대표자 일치(${partnersBy('representative_name').join('·')}와)`, M.CHECKLIST.representative_name.evidence);
+    if (partnersBy('address').length) add('address', `주소 일치(${partnersBy('address').join('·')}와)`, M.CHECKLIST.address.evidence, partnersBy('address'));
+    if (partnersBy('bank_account_no').length) add('bank_account_no', `정산계좌 일치(${partnersBy('bank_account_no').join('·')}와)`, M.CHECKLIST.bank_account_no.evidence, partnersBy('bank_account_no'));
+  }
+  const paid = unit.s1Records.filter((x) => x.agency === ag);
+  if (paid.length) add('s1', `다른 가게 통장으로 납부(${paid.map((x) => x.deposit).join('·')})`, ['납부 경위 설명서']);
+  const owned = unit.s1Records.filter((x) => x.owners.includes(ag));
+  if (owned.length) {
+    const co = [...new Set(owned.flatMap((x) => x.owners))].filter((x) => x !== ag && unit.groupMembers.includes(x));
+    add('s1_owner', `내 통장으로 ${[...new Set(owned.map((x) => x.agency))].join('·')}가 납부`, ['해당 계좌 명의 확인'], co);
+  }
+  if (unit.rateSignal.includes(ag)) add('rate', M.CHECKLIST.rate.label, M.CHECKLIST.rate.evidence);
+  return { sections, names: [...new Set(sections.flatMap((x) => x.evidence))], shared };
+}
+
+// 가게별 소명이 모두 정해지면 그룹 상태를 모아요
+const FINAL = ['confirmed', 'insufficient', 'carry', 'audit'];
+function syncParents(s) {
+  Object.values(s.cases).filter((c) => c.kind === 'group' && c.status !== 'superseded').forEach((g) => {
+    const kids = g.children.map((k) => s.cases[k]);
+    const prev = g.status;
+    if (kids.every((k) => k.status === 'confirmed')) { g.status = 'confirmed'; g.validUntil = kids.map((k) => k.validUntil).sort()[0]; }
+    else if (kids.every((k) => FINAL.includes(k.status))) g.status = 'decided';
+    else g.status = 'in_progress';
+    g.confirmed = kids.filter((k) => k.status === 'confirmed').map((k) => k.agency);
+    if (prev !== g.status && g.status !== 'in_progress') log(s, null, `그룹 소명 ${g.status === 'confirmed' ? '모두 확인' : `판정 완료(확인 ${g.confirmed.join('·') || '없음'})`}: ${g.title} → 결재 가능`, 'rule');
+  });
+}
+
+// 회신 입력: 가게 자신의 첨부 + 공동 증빙은 상대 가게가 낸 것도 인정
+function inquiryReplyInput(s, caseKey, mockId) {
+  const c = s.cases[caseKey];
+  if (!c || c.kind === 'group') return null;
+  const last = c.replies.length ? c.replies[c.replies.length - 1].analysis : null;
+  const mock = M.replyFor(mockId, c, last);
+  if (!mock) return null;
+  const own = new Set([...c.replies.flatMap((r) => r.attachments), ...mock.attachments]);
+  const pool = new Set(own); const via = {};
+  Object.entries(c.shared || {}).forEach(([name, partners]) => {
+    if (own.has(name)) return;
+    const from = partners.find((pa) => { const pc = s.cases[`${c.parent}#${pa}`]; return pc && pc.replies.some((r) => r.attachments.includes(name)); });
+    if (from) { pool.add(name); via[name] = from; }
+  });
+  return { c, mock, requiredNames: c.requiredNames, reply: { ...mock, attachments: [...pool] }, via };
 }
 
 function itemStatus(s, unit, r) {
@@ -196,17 +253,18 @@ function itemStatus(s, unit, r) {
     if (d === 'partial' && !unit.approval.agencies.includes(r.agency)) return '보류(일부 승인 제외)';
     return '지급 예정(정기)';
   }
-  if (unit.needsInquiry) return unit.case ? `소명 ${caseStatusLabel(unit.case.status)}` : '소명 필요';
+  if (unit.needsInquiry) { const ch = s.cases[`${unit.key}#${r.agency}`]; return ch ? `소명 ${caseStatusLabel(ch.status)}` : '소명 필요'; }
   return `결재 대기(${ROLE[unit.approverRole]})`;
 }
 
 function caseStatusLabel(st) {
-  return { requested: '요청(회신 대기)', replied: '회신(판정 대기)', supplement: '보완 요청', insufficient: '불충분', confirmed: '확인', registry_error: '등록정보 오류', no_reply: '미회신(재요청 필요)', carry: '미회신 이월', audit: '감사 의뢰' }[st] || st;
+  return { requested: '요청(회신 대기)', replied: '회신(판정 대기)', supplement: '보완 요청', insufficient: '불충분', confirmed: '확인', registry_error: '등록정보 오류', no_reply: '미회신(재요청 필요)', carry: '미회신 이월', audit: '감사 의뢰', in_progress: '가게별 진행 중', decided: '판정 완료(일부 미확인)', superseded: '그룹 변경으로 종료' }[st] || st;
 }
 
 // ───────────────────────── 시간 경과 처리 (기한)
 function tick(s) {
   Object.values(s.cases).forEach((c) => {
+    if (c.kind === 'group' || c.status === 'superseded') return;
     if (['requested', 'supplement'].includes(c.status) && s.date > c.deadline) {
       const what = c.status === 'supplement' ? '보완 미제출' : '소명 미회신';
       if (c.resends < C.CARRY_MAX) { c.status = 'no_reply'; log(s, null, `${what}: ${c.title} (기한 ${c.deadline} 경과) → 재요청 필요(R14)`, 'warn'); }
@@ -217,12 +275,13 @@ function tick(s) {
   if (pr && pr.history.status === 'requested' && s.date > pr.history.deadline) { pr.history.status = 'no_reply'; log(s, null, '과거 이력 미회신 → "당시 기준 미확인"으로 현재 기준 판정 유지(R22)', 'warn'); }
   const cr = s.criteria.request;
   if (cr && cr.status === 'requested' && s.date > cr.deadline) { cr.status = 'no_reply'; log(s, null, '산정 기준표 미회신 → 기준표 "미확인", 통계 기준 율 신호 유지(R26)', 'warn'); }
+  syncParents(s);
 }
 
 // ───────────────────────── 사후 검토 대상 (R19·R22)
 function postReviewItems(s, base) {
   const pr = s.postReview; if (!pr) return { items: [], total: 0 };
-  const usePast = pr.history.status === 'replied';
+  const usePast = pr.history.status === 'replied' || !!s.ledger.registry;
   const periods = [...new Set(base.rebates.map((r) => r.period))].filter((p) => p < s.cycle.period).sort();
   const inScope = new Set();
   const groupSums = {};
@@ -243,7 +302,8 @@ function postReviewItems(s, base) {
     return { ...r, groupSum: groupSums[id] || null, scope: inNow ? '대상' : '대상 아님(당시 기준 한도 이하)' };
   });
   const total = U.sum(items.filter((i) => i.scope === '대상').map((i) => i.amount));
-  return { items, total, basis: usePast ? '당시 기준 확인(원장 과거 버전)' : (pr.history.status === 'no_reply' ? '당시 기준 미확인(회신 없음)' : '당시 기준 미확인(회신 대기)') };
+  const src = [s.ledger.registry ? '등기부' : null, pr.history.status === 'replied' ? '이력 회신' : null].filter(Boolean).join('·');
+  return { items, total, basis: usePast ? `당시 기준 확인(원장 과거 버전 — ${src})` : (pr.history.status === 'no_reply' ? '당시 기준 미확인(회신 없음)' : '당시 기준 미확인(회신 대기)') };
 }
 
 // ───────────────────────── 변경 영향 (R33)
@@ -271,6 +331,37 @@ function changeImpact(s, base, agency, field, value) {
   }
   const dissolution = leavers.length > 0 || (sumNote && sumNote.before > C.LIMIT && sumNote.remain <= C.LIMIT && sumNote.remain > 0);
   return { beforeMembers: bMembers, afterGroupOfAgency: aG.byAgency[agency] ? aG.groups.find((g) => g.key === aG.byAgency[agency]).members : [agency], leavers, dissolution: !!dissolution, sumNote };
+}
+
+// R40(v0.14): 과거 날짜는 등기부(공적 서류)가 내부 이력 회신보다 우선. 서로 다르면 불일치로 기록해요
+function mergePast(s, entries) {
+  s.ledger.discrepancies = s.ledger.discrepancies || [];
+  entries.forEach((e) => {
+    const i = s.ledger.past.findIndex((x) => x.agency === e.agency && x.field === e.field);
+    if (i < 0) { s.ledger.past.push(e); return; }
+    const ex = s.ledger.past[i];
+    if (ex.effective !== e.effective) {
+      const reg = ex.source === '등기부' ? ex : e; const other = ex.source === '등기부' ? e : ex;
+      if (reg !== other) {
+        s.ledger.discrepancies.push({ agency: e.agency, field: e.field, registry: reg.effective, history: other.effective });
+        log(s, null, `날짜 불일치(R40): ${e.agency} ${FIELD_LABEL[e.field]} 등기부 ${reg.effective} vs 이력 회신 ${other.effective} → 등기부 우선, 영업지원 확인 필요`, 'warn');
+      }
+      if (e.source === '등기부') s.ledger.past[i] = e;
+    }
+  });
+  s.ledger.pastConfirmed = true;
+}
+
+// R39: 관계 시작 = 연결된 두 가게에서 두 번째로 같아진 항목의 날짜(각 항목은 두 가게 모두 그 값이 된 날)
+function relationStart(agMap, recs, SINCE) {
+  const ids = Object.keys(recs); const starts = [];
+  for (let i = 0; i < ids.length; i += 1) for (let j = i + 1; j < ids.length; j += 1) {
+    const a = agMap[ids[i]]; const b = agMap[ids[j]];
+    const ds = FIELDS.filter((f) => a[f] === b[f] && (f !== 'representative_name' || recs[a.id].birth === recs[b.id].birth))
+      .map((f) => [recs[a.id][SINCE[f]], recs[b.id][SINCE[f]]].sort()[1]).filter(Boolean).sort();
+    if (ds.length >= 2) starts.push(`${a.id}–${b.id} ${ds[1]}`);
+  }
+  return starts.join(', ');
 }
 
 // ───────────────────────── 검증 도우미
@@ -326,9 +417,14 @@ function apply(s, base, ev) {
       const u = findUnit(cycleUnits(s, base), p.unitKey);
       need(u.needsInquiry, '소명이 필요한 단위가 아니에요.');
       need(!s.cases[u.key], '이미 소명을 요청했어요.');
-      const req = requiredEvidence(u);
-      s.cases[u.key] = { key: u.key, title: unitTitle(u), members: u.groupMembers, required: req, requiredNames: req.flatMap((r) => r.evidence), status: 'requested', sentAt: s.date, deadline: U.addBizDays(s.date, C.INQUIRY_DAYS), letter: p.text || '', replies: [], judgments: [], resends: 0, insufficientCount: 0, sentBy: ev.actor.userId };
-      log(s, ev.actor, `소명 요청 발송[모의]: ${unitTitle(u)} — 필수 증빙 ${req.flatMap((r) => r.evidence).length}개, 기한 ${s.cases[u.key].deadline}(A-02)`, 'event');
+      const deadline = U.addBizDays(s.date, C.INQUIRY_DAYS);
+      const children = u.groupMembers.filter((ag) => u.members.includes(ag)).map((ag) => {
+        const rq = agencyRequired(u, ag); const key = `${u.key}#${ag}`;
+        s.cases[key] = { key, kind: 'agency', parent: u.key, agency: ag, title: `${ag} ${s.ledger.agencies[ag].name}`, required: rq.sections, requiredNames: rq.names, shared: rq.shared, status: 'requested', sentAt: s.date, deadline, replies: [], judgments: [], resends: 0, insufficientCount: 0, sentBy: ev.actor.userId };
+        return key;
+      });
+      s.cases[u.key] = { key: u.key, kind: 'group', title: unitTitle(u), members: u.groupMembers, children, status: 'in_progress', sentAt: s.date, deadline, letter: p.text || '', sentBy: ev.actor.userId, confirmed: [] };
+      log(s, ev.actor, `소명 요청 발송[모의](R12): ${unitTitle(u)} — 가게별 ${children.map((k) => `${s.cases[k].agency} ${s.cases[k].requiredNames.length}개`).join(', ')}, 공동 증빙은 한쪽이 내면 둘 다 인정, 기한 ${deadline}(A-02)`, 'event');
       break;
     }
     case 'RESEND_INQUIRY': {
@@ -339,20 +435,21 @@ function apply(s, base, ev) {
       break;
     }
     case 'INQUIRY_REPLY': {
-      const c = s.cases[p.caseKey]; need(c && ['requested', 'supplement'].includes(c.status), '회신을 받을 수 있는 소명이 없어요.');
-      const mock = M.INQUIRY_REPLIES[p.mockId]; need(mock, '모의 회신을 고르세요.');
-      const cumulative = { ...mock, attachments: [...new Set([...c.replies.flatMap((r) => r.attachments), ...mock.attachments])] };
-      const analysis = ev.ai && ev.ai.result ? ev.ai.result : AR.analyzeInquiryReply(c.requiredNames, cumulative);
+      const c0 = s.cases[p.caseKey]; need(c0 && c0.kind !== 'group' && ['requested', 'supplement'].includes(c0.status), '회신을 받을 수 있는 가게별 소명이 없어요.');
+      const inp = inquiryReplyInput(s, p.caseKey, p.mockId); need(inp, '이 가게에 맞는 모의 회신을 고르세요.');
+      const { c, mock } = inp;
+      const analysis = ev.ai && ev.ai.result ? ev.ai.result : AR.analyzeInquiryReply(c.requiredNames, inp.reply);
+      Object.entries(inp.via).forEach(([name, from]) => { const it = analysis.items.find((i) => i.name === name); if (it && it.status === '제출') it.evidence = `공동 증빙(${from} 제출)`; });
       c.replies.push({ date: s.date, mockId: p.mockId, label: mock.label, text: mock.text, attachments: mock.attachments, analysis, aiSource: ev.ai ? ev.ai.source : 'rule' });
       c.status = 'replied';
-      log(s, ev.actor, `소명 회신[모의] ${c.title}: ${mock.label} → AI ② ${analysis.summary} / 판정 후보 "${{ confirm: '소명 확인', supplement: '보완 요청', insufficient: '소명 불충분', registry_error: '등록정보 오류' }[analysis.candidate]}" (${ev.ai ? (ev.ai.source === 'gemini' ? 'Gemini' : '규칙 대체') : '규칙 대체'})`, 'ai');
+      log(s, ev.actor, `소명 회신[모의] ${c.title}: ${mock.label} → AI ② ${analysis.summary}${Object.keys(inp.via).length ? ` (공동 증빙 ${Object.keys(inp.via).length}개 상대 가게 제출분 인정)` : ''} / 판정 후보 "${{ confirm: '소명 확인', supplement: '보완 요청', insufficient: '소명 불충분', registry_error: '등록정보 오류', same_owner: '실제 운영자 동일·차명 의심' }[analysis.candidate]}" (${ev.ai ? (ev.ai.source === 'gemini' ? 'Gemini' : '규칙 대체') : '규칙 대체'})`, 'ai');
       break;
     }
     case 'JUDGE_INQUIRY': {
       needRole(ev, ['sales_support']);
-      const c = s.cases[p.caseKey]; need(c && c.status === 'replied', '판정할 회신이 없어요.');
+      const c = s.cases[p.caseKey]; need(c && c.kind !== 'group' && c.status === 'replied', '판정할 회신이 없어요.');
       const last = c.replies[c.replies.length - 1].analysis;
-      const d = p.decision; need(['confirm', 'supplement', 'insufficient', 'registry_error'].includes(d), '판정을 고르세요.');
+      const d = p.decision; need(['confirm', 'supplement', 'insufficient', 'registry_error'].includes(d) || (d === 'same_owner' && c.identity), '판정을 고르세요.');
       if (d !== last.candidate) need(p.reason, 'AI 후보와 다르게 판정하면 사유를 적어야 해요.');
       c.judgments.push({ date: s.date, decision: d, by: ev.actor.userId, reason: p.reason || null });
       c.judgedBy = ev.actor.userId;
@@ -363,12 +460,17 @@ function apply(s, base, ev) {
         log(s, ev.actor, `소명 불충분(R13): ${c.title} (${c.insufficientCount}회)`, 'warn');
         if (c.insufficientCount >= 2) { s.audits.push({ date: s.date, target: c.title, reason: '소명 불충분 2회(R15)', kind: '조사 요청' }); c.status = 'audit'; log(s, null, `감사 의뢰(조사 요청, R15): ${c.title} — 부정 확정 아님`, 'warn'); }
       }
+      if (d === 'same_owner') {
+        // R41: 실제 운영자가 같거나 차명이 의심되면 그룹 기준을 계속 쓰고(해소 없음) 조사 요청. 지급은 영업임원 결재로 판단
+        c.status = 'audit'; s.audits.push({ date: s.date, target: c.title, reason: '대표 명의는 다르지만 실제 운영자 동일·차명 의심(R41)', kind: '조사 요청' });
+        log(s, ev.actor, `실제 운영자 동일·차명 의심(R41): ${c.title} → 관계 해소 불인정, 변경 전 그룹 기준 계속 유지, 감사 의뢰(조사 요청 — 부정 확정 아님). 등록정보를 실제 운영자로 고치려면 9번 변경 트랙`, 'warn');
+      }
       if (d === 'registry_error') { c.status = 'registry_error'; c.registryHint = last.registryHint; log(s, ev.actor, `등록정보 오류(R13): ${c.title} → 9번 변경 트랙으로 정정 요청 필요`, 'task'); }
       break;
     }
     case 'AUDIT_REFER': {
       needRole(ev, ['sales_exec']);
-      const c = s.cases[p.caseKey]; need(c && ['carry', 'insufficient'].includes(c.status), '감사 의뢰할 수 있는 상태가 아니에요.');
+      const c = s.cases[p.caseKey]; need(c && c.kind !== 'group' && ['carry', 'insufficient'].includes(c.status), '감사 의뢰할 수 있는 상태가 아니에요.');
       c.status = 'audit'; s.audits.push({ date: s.date, target: c.title, reason: p.reason || '미회신 이월 한도 초과(R14)', kind: '조사 요청' });
       log(s, ev.actor, `감사 의뢰(조사 요청, R15): ${c.title} — 부정 확정 아님`, 'warn');
       break;
@@ -391,12 +493,17 @@ function apply(s, base, ev) {
         const u = findUnit(units, key);
         needRole(ev, [u.approverRole]);
         need(!u.approval, `${unitTitle(u)}는 이미 결재했어요.`);
-        if (u.needsInquiry) need(u.case && ['insufficient', 'carry', 'audit'].includes(u.case.status), `${unitTitle(u)}는 소명이 끝나야 결재할 수 있어요(R5).`);
-        if (u.case && u.case.judgedBy) sod(u.case.judgedBy !== ev.actor.userId || u.approverRole !== 'sales_support', '소명 판정자와 전결 승인자가 같아요.');
+        need(!u.repUnverified, `${unitTitle(u)}는 대표자가 같은 사람인지 등기부로 확인해야 결재할 수 있어요(R38).`);
+        if (u.needsInquiry) need(u.case && u.case.status === 'decided', `${unitTitle(u)}는 가게별 소명 판정이 모두 끝나야 결재할 수 있어요(R5).`);
+        if (u.case) sod(!(u.case.children || []).some((k) => s.cases[k] && s.cases[k].judgedBy === ev.actor.userId) || u.approverRole !== 'sales_support', '소명 판정자와 전결 승인자가 같아요.');
         const decision = t === 'APPROVE_BATCH' ? 'approve' : p.decision;
         need(['approve', 'partial', 'reduce', 'hold', 'reject'].includes(decision), '결정을 고르세요.');
-        if (u.case && u.case.status !== 'confirmed' && decision === 'approve') need(p.reason, '소명이 확인되지 않았는데 승인하려면 사유가 필요해요.');
+        if (u.case && u.case.status !== 'confirmed' && decision === 'approve') need(p.reason, '소명이 모두 확인되지 않았는데 전체 승인하려면 사유가 필요해요.');
         if (decision === 'partial') need(p.agencies && p.agencies.length, '일부 승인할 대리점을 고르세요.');
+        if (decision === 'partial' && u.case && u.case.confirmed) {
+          const notOk = p.agencies.filter((a) => !u.case.confirmed.includes(a));
+          if (notOk.length) need(p.reason, `소명이 확인되지 않은 ${notOk.join('·')}까지 승인하려면 사유가 필요해요.`);
+        }
         let amounts = null;
         if (decision === 'reduce') {
           need(s.criteria.table && s.criteria.table.status === 'confirmed', '감액은 확인된 산정 기준표가 있어야 해요(R26).');
@@ -539,7 +646,7 @@ function apply(s, base, ev) {
       const mock = M.HISTORY_REPLIES[p.mockId]; need(mock, '모의 회신을 고르세요.');
       const before = postReviewItems(s, base);
       const parsed = ev.ai && ev.ai.result ? ev.ai.result : AR.parseHistoryReply(mock);
-      s.ledger.past = parsed.changes; s.ledger.pastConfirmed = true;
+      mergePast(s, parsed.changes.map((c) => ({ ...c, source: '이력 회신' })));
       pr.history = { ...pr.history, status: 'replied', date: s.date, label: mock.label, text: mock.text, changes: parsed.changes, aiSource: ev.ai ? ev.ai.source : 'rule' };
       const after = postReviewItems(s, base);
       log(s, ev.actor, `과거 이력 회신[모의]: ${mock.label} → AI ⑦ ${parsed.summary} → 원장 과거 버전으로 당시 기준 재판정(R22): 대상 ${U.won(before.total)} → ${U.won(after.total)}${before.total === after.total ? ' (결론 유지 근거 기록)' : ''}`, 'ai');
@@ -556,8 +663,9 @@ function apply(s, base, ev) {
     case 'POST_REVIEW_DECISION': {
       needRole(ev, ['sales_exec']);
       const pr = s.postReview; need(pr && pr.cause, '원인 확인이 먼저예요.');
-      const gc = Object.values(s.cases).find((c) => c.key.startsWith('G:'));
-      need(gc && ['confirmed', 'insufficient', 'audit', 'carry'].includes(gc.status), '그룹 소명 판정 뒤에 결론을 내요(A-14).');
+      const gc = Object.values(s.cases).find((c) => c.kind === 'group');
+      need(gc && ['confirmed', 'decided', 'superseded'].includes(gc.status), '그룹 소명(가게별) 판정이 끝난 뒤에 결론을 내요(A-14).');
+      need(s.ledger.registry, '대표자 동일인·관계 시작 시점을 등기부로 확인한 뒤에 결론을 내요(R38·R39).');
       need(['ratify', 'audit'].includes(p.decision), '결정을 고르세요.');
       need(!pr.execDecision || pr.finCheck?.decision === 'return', '이미 결정했어요.');
       pr.execDecision = { decision: p.decision, reason: p.reason || '', date: s.date, by: ev.actor.userId, report: p.report || null }; pr.finCheck = null;
@@ -618,6 +726,72 @@ function apply(s, base, ev) {
       log(s, ev.actor, `경고선 계수 변경(R37): k ${old} → ${p.k} — ${p.reason || '사유 없음'}`, 'event');
       break;
     }
+    case 'REGISTRY_CHECK': {
+      // R38·R39(v0.14): 등기부(공적 서류)로 대표자 동일인 여부와 각 항목이 같아진 날짜를 확인해요. 회사가 직접 떼요[모의]
+      needRole(ev, ['sales_support']); need(s.cycle, '회차를 먼저 접수해야 해요.');
+      need(!s.ledger.registry, '이미 등기부를 확인했어요.');
+      const mock = M.REGISTRY_REPLIES[p.mockId]; need(mock, '등기부 확인 결과를 고르세요.');
+      const parsed = ev.ai && ev.ai.result ? ev.ai.result : AR.parseRegistry(mock);
+      const recs = parsed.records;
+      const SINCE = { representative_name: 'repSince', address: 'addressSince', bank_account_no: 'accountSince' };
+      const entries = [];
+      Object.entries(recs).forEach(([ag, r]) => Object.entries(SINCE).forEach(([f, k]) => { if (r[k]) entries.push({ agency: ag, field: f, from: `(${ag} ${FIELD_LABEL[f]} 등기 전)`, to: s.ledger.agencies[ag][f], effective: r[k], source: '등기부' }); }));
+      mergePast(s, entries);
+      const keyOf = (ag) => `${recs[ag].rep}·${recs[ag].birth}년생`;
+      const byName = {}; Object.keys(recs).forEach((ag) => { (byName[recs[ag].rep] = byName[recs[ag].rep] || []).push(ag); });
+      const differ = Object.values(byName).some((list) => new Set(list.map(keyOf)).size > 1);
+      s.ledger.registry = { date: s.date, by: ev.actor.userId, label: mock.label, records: recs, aiSource: ev.ai ? ev.ai.source : 'rule', relationStart: relationStart(s.ledger.agencies, recs, SINCE) };
+      if (!differ) {
+        Object.keys(recs).forEach((ag) => { s.ledger.agencies[ag].rep_key = keyOf(ag); });
+        log(s, ev.actor, `등기부 확인[모의](R38): ${Object.keys(recs).join('·')} 대표 ${[...new Set(Object.keys(recs).map(keyOf))].join(', ')} → 같은 사람, 대표자 일치 확정 / 관계 시작(R39): ${s.ledger.registry.relationStart || '-'}`, 'ai');
+      } else {
+        const after = U.clone(s.ledger.agencies); Object.keys(recs).forEach((ag) => { after[ag].rep_key = keyOf(ag); });
+        const bG = computeGroups(s.ledger.agencies); const aG = computeGroups(after);
+        const beforeM = bG.groups.filter((g) => g.members.some((m) => recs[m])).map((g) => g.members);
+        const afterM = aG.groups.filter((g) => g.members.some((m) => recs[m])).map((g) => g.members);
+        const leavers = beforeM.flat().filter((m) => !afterM.some((g) => g.includes(m) && g.length > 1));
+        const id = nextId(s, 'IDN');
+        s.changes[id] = { id, kind: 'identity', agency: Object.keys(recs).join('·'), field: 'rep_key', from: '이름 일치(같은 사람으로 추정)', to: Object.keys(recs).map((ag) => `${ag} ${keyOf(ag)}`).join(', '), keys: Object.fromEntries(Object.keys(recs).map((ag) => [ag, keyOf(ag)])), before: beforeM, after: afterM, check: { summary: '등기부(공적 서류) 대조', ok: true }, impact: { dissolution: true, leavers }, status: 'fin_pending', requestedBy: ev.actor.userId, date: s.date };
+        log(s, ev.actor, `등기부 확인[모의](R38): 이름은 같지만 다른 사람 — ${Object.keys(recs).map((ag) => `${ag} ${keyOf(ag)}`).join(', ')} → 그룹 ${beforeM.map((g) => g.join('·')).join(', ')} → ${afterM.map((g) => g.join('·')).join(', ') || '없음'} (이탈 ${leavers.join('·')}) → 재무팀 승인 대기`, 'ai');
+      }
+      break;
+    }
+    case 'IDENTITY_APPROVE': {
+      needRole(ev, ['finance']);
+      const c = s.changes[p.changeId]; need(c && c.kind === 'identity' && c.status === 'fin_pending', '승인할 동일인 판단이 없어요.');
+      sod(c.requestedBy !== ev.actor.userId, '등기부 확인자와 승인자가 같아요.');
+      if (p.decision === 'reject') { c.status = 'rejected'; c.decidedBy = ev.actor.userId; log(s, ev.actor, `동일인 판단 반려: ${c.id} — ${p.reason || ''}`, 'event'); break; }
+      const pre = basisGroups(s);
+      Object.entries(c.keys).forEach(([ag, k]) => { s.ledger.agencies[ag].rep_key = k; });
+      s.ledger.version += 1;
+      s.ledger.history.push({ version: s.ledger.version, date: s.date, reason: `${c.id} 대표자 동일인 아님(등기부)`, changes: Object.entries(c.keys).map(([ag, k]) => ({ agency: ag, field: 'rep_key', from: null, to: k })) });
+      c.status = 'applied'; c.approvedBy = ev.actor.userId; c.appliedAt = s.date;
+      // R41(v0.15): 다른 사람이어도 예전 그룹과 연결(주소·계좌 일치, 자금 연결 S1)이 남으면 바로 풀지 않아요
+      const sig = s.cycle ? depositSignals(s, base, s.cycle.period) : { s1: [] };
+      const held = [];
+      (c.impact.leavers || []).forEach((l) => {
+        const key = pre.byAgency[l]; if (!key) return;
+        const preMembers = pre.groups.find((g) => g.key === key).members; const others = preMembers.filter((m) => m !== l);
+        const links = [];
+        others.forEach((m) => ['address', 'bank_account_no'].forEach((f) => { if (fieldMatch(s.ledger.agencies[l], s.ledger.agencies[m], f)) links.push({ key: f, text: `${FIELD_LABEL[f]} ${m}와 같음` }); }));
+        sig.s1.filter((x) => (x.agency === l && x.owners.some((o) => others.includes(o))) || (others.includes(x.agency) && x.owners.includes(l))).forEach((x) => links.push({ key: 's1', text: `자금 연결 ${x.deposit}(${x.agency} → ${x.owners.join('·')} 계좌)` }));
+        if (!links.length) return;
+        held.push(l);
+        s.ledger.pendingDissolution[l] = { preMembers, changeId: c.id, since: s.date, kind: 'identity', links: links.map((x) => x.text) };
+        const req = [...M.CHECKLIST.owner.evidence];
+        if (links.some((x) => x.key === 'address')) req.push('공간 구분 자료');
+        if (links.some((x) => x.key === 'bank_account_no')) req.push('계좌 명의 확인서');
+        if (links.some((x) => x.key === 's1')) req.push('납부 경위 설명서');
+        const ck = `D:${l}`;
+        s.cases[ck] = { key: ck, kind: 'dissolution', identity: true, agency: l, title: `관계 해소·실제 운영자 확인 ${l}`, members: [l], links: links.map((x) => x.text), required: [{ key: 'owner', label: `${M.CHECKLIST.owner.label}(남은 연결: ${links.map((x) => x.text).join(', ')})`, evidence: req }], requiredNames: req, shared: {}, status: 'requested', sentAt: s.date, deadline: U.addBizDays(s.date, C.INQUIRY_DAYS), letter: '대표자는 다른 분으로 확인됐지만 주소·자금 연결이 남아 있어 실제 운영자와 별도 운영 여부를 확인하고자 합니다.', replies: [], judgments: [], resends: 0, insufficientCount: 0, dissolution: true };
+      });
+      if (held.length) log(s, null, `그룹 영향(R41): ${held.map((l) => `${l} — ${s.ledger.pendingDissolution[l].links.join(', ')}`).join(' / ')} → 동명이인이어도 연결이 남아 관계 해소·실제 운영자 확인 요청, 확인 전까지 변경 전 그룹 기준 유지`, 'rule');
+      const keys = s.cycle ? cycleUnits(s, base).map((u) => u.key) : [];
+      const gone = Object.values(s.cases).filter((x) => x.kind === 'group' && x.status !== 'superseded' && !keys.includes(x.key));
+      gone.forEach((g) => { g.status = 'superseded'; g.children.forEach((k) => { if (s.cases[k]) s.cases[k].status = 'superseded'; }); });
+      log(s, ev.actor, `원장 v${s.ledger.version}(R38): 대표자 동일인 아님 반영 — ${held.length ? `대표자 일치만 풀고 그룹은 변경 전 기준 유지(R41), 해소 확인 시 ${c.after.map((g) => g.join('·')).join(', ') || '없음'}` : `그룹 ${c.after.map((g) => g.join('·')).join(', ') || '없음'}으로 다시 계산`}, 미지급 건 다시 판정(R6)${gone.length ? `, 이전 그룹 소명 종료(${gone.map((g) => g.title).join(', ')})` : ''}`, 'event');
+      break;
+    }
     case 'MONTHLY_SIGN': {
       needRole(ev, ['finance']);
       s.monthlySigned = { date: s.date, by: ev.actor.userId, text: p.text || '' };
@@ -662,7 +836,7 @@ function applyChange(s, base, c, ev) {
       const key = pre.byAgency[l]; const preMembers = key ? pre.groups.find((g) => g.key === key).members : impact.beforeMembers;
       s.ledger.pendingDissolution[l] = { preMembers, changeId: c.id, since: s.date };
       const ck = `D:${l}`;
-      s.cases[ck] = { key: ck, title: `관계 해소 ${l}`, members: [l], required: [{ key: 'dissolution', label: M.CHECKLIST.dissolution.label, evidence: M.CHECKLIST.dissolution.evidence }], requiredNames: M.CHECKLIST.dissolution.evidence, status: 'requested', sentAt: s.date, deadline: U.addBizDays(s.date, C.INQUIRY_DAYS), letter: '관계 해소 증빙을 제출해 주세요.', replies: [], judgments: [], resends: 0, insufficientCount: 0, dissolution: true };
+      s.cases[ck] = { key: ck, kind: 'dissolution', agency: l, title: `관계 해소 ${l}`, members: [l], required: [{ key: 'dissolution', label: M.CHECKLIST.dissolution.label, evidence: M.CHECKLIST.dissolution.evidence }], requiredNames: M.CHECKLIST.dissolution.evidence, shared: {}, status: 'requested', sentAt: s.date, deadline: U.addBizDays(s.date, C.INQUIRY_DAYS), letter: '관계 해소 증빙을 제출해 주세요.', replies: [], judgments: [], resends: 0, insufficientCount: 0, dissolution: true };
     });
     log(s, null, `그룹 영향(R33): ${impact.leavers.join('·')} 그룹 이탈 → 관계 해소 소명 요청, 확인 전까지 변경 전 그룹 기준 유지`, 'rule');
   } else {
@@ -695,5 +869,5 @@ function tryApply(base, events, ev) {
 
 module.exports = {
   RuleError, initialState, replay, tryApply, computeGroups, basisGroups, cycleUnits, depositSignals, rateStats, marginStats, criteriaDiff,
-  postReviewItems, itemStatus, caseStatusLabel, requiredEvidence, unitTitle, changeImpact, ledgerAt, FIELD_LABEL,
+  postReviewItems, itemStatus, caseStatusLabel, agencyRequired, inquiryReplyInput, unitTitle, changeImpact, ledgerAt, FIELD_LABEL,
 };

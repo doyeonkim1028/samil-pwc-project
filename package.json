@@ -2,7 +2,7 @@
   "name": "ax-blackbean-ops",
   "version": "0.12.0",
   "private": true,
-  "description": "AX 인재전쟁 W07 — 관련 거래처와 판매장려금 지급 운영 시스템 (흐름 v0.12)",
+  "description": "AX 인재전쟁 W07 — 관련 거래처와 판매장려금 지급 운영 시스템 (흐름 v0.15)",
   "engines": {
     "node": ">=20"
   },

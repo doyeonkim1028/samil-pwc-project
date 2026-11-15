@@ -1,7 +1,7 @@
 'use strict';
-// 규칙(R)·가정(A) 값. 설계 문서 docs/w07_system_flow.md v0.12 기준
+// 규칙(R)·가정(A) 값. 설계 문서 docs/w07_system_flow.md v0.15 기준
 module.exports = {
-  FLOW_VERSION: 'v0.12',
+  FLOW_VERSION: 'v0.15',
   BASE_DATE: '2026-07-01', // [원본] 가상기업 기준일
   CYCLE_PERIOD: '2026-06', // 시연 회차
   LIMIT: 2000000, // [원본] 월 2백만원 한도

@@ -44,12 +44,10 @@ async function enrich(ev) {
   const s = E.replay(base, events);
   const p = ev.payload || {};
   if (ev.type === 'INQUIRY_REPLY') {
-    const c = s.cases[p.caseKey]; const mock = M.INQUIRY_REPLIES[p.mockId];
-    if (c && mock) {
-      const cumulative = { ...mock, attachments: [...new Set([...c.replies.flatMap((r) => r.attachments), ...mock.attachments])] };
-      ev.ai = await AI.analyzeInquiry(c.requiredNames, cumulative);
-    }
+    const inp = E.inquiryReplyInput(s, p.caseKey, p.mockId);
+    if (inp) ev.ai = await AI.analyzeInquiry(inp.requiredNames, inp.reply);
   }
+  if (ev.type === 'REGISTRY_CHECK' && M.REGISTRY_REPLIES[p.mockId]) ev.ai = await AI.parseRegistry(M.REGISTRY_REPLIES[p.mockId]);
   if (ev.type === 'HISTORY_REPLY' && M.HISTORY_REPLIES[p.mockId]) ev.ai = await AI.parseHistory(M.HISTORY_REPLIES[p.mockId]);
   if (ev.type === 'CRITERIA_REPLY' && M.CRITERIA_REPLIES[p.mockId]) ev.ai = await AI.parseCriteria(M.CRITERIA_REPLIES[p.mockId]);
   if (ev.type === 'CHANGE_REQUEST') { const evd = M.CHANGE_EVIDENCE[p.evidence] || M.CHANGE_EVIDENCE.none; ev.ai = await AI.checkChange(p.field, evd.attachments); }

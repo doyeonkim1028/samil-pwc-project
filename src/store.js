@@ -12,8 +12,17 @@ function load() {
 function save(events) {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
   const tmp = `${FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ savedAt: new Date().toISOString(), events }, null, 1));
-  fs.renameSync(tmp, FILE);
+  const body = JSON.stringify({ savedAt: new Date().toISOString(), events }, null, 1);
+  fs.writeFileSync(tmp, body);
+  // OneDrive·백신이 파일을 잠깐 잡고 있으면 이름 바꾸기가 EPERM/EBUSY로 실패해요 → 잠깐 기다렸다 다시 시도
+  for (let i = 0; i < 20; i++) {
+    try { fs.renameSync(tmp, FILE); return; } catch (e) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+  fs.writeFileSync(FILE, body); // 끝까지 잠겨 있으면 바로 덮어써요
+  try { fs.unlinkSync(tmp); } catch { /* 없음 */ }
 }
 
 // 시연용 되돌리기 전에 자동 백업 (최근 10개만 남겨요)

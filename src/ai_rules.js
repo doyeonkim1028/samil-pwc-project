@@ -16,6 +16,7 @@ function analyzeInquiryReply(required, reply) {
   const missing = items.filter((i) => i.status !== '제출').map((i) => i.name);
   let candidate = 'confirm';
   if (reply.registryHint) candidate = 'registry_error';
+  else if (reply.ownerHint === 'same') candidate = 'same_owner';
   else if (missing.length === 0) candidate = 'confirm';
   else if (missing.length <= 2) candidate = 'supplement';
   else candidate = 'insufficient';
@@ -23,12 +24,16 @@ function analyzeInquiryReply(required, reply) {
   return {
     items, missing, candidate, registryHint: reply.registryHint || null,
     relationStart: m ? `${m[1]}-${String(m[2]).padStart(2, '0')}` : null,
-    summary: missing.length ? `필수 증빙 ${required.length}개 중 ${missing.length}개 누락: ${missing.join(', ')}` : `필수 증빙 ${required.length}개 모두 제출`,
+    ownerHint: reply.ownerHint || null,
+    summary: reply.ownerHint === 'same' ? '회신 내용: 대표 명의는 다르지만 실제 운영자가 같다고 밝힘' : missing.length ? `필수 증빙 ${required.length}개 중 ${missing.length}개 누락: ${missing.join(', ')}` : `필수 증빙 ${required.length}개 모두 제출`,
   };
 }
 
 // ⑦ 과거 이력 회신 해석 (모의 회신은 구조가 정해져 있어 그대로 읽어요)
 function parseHistoryReply(reply) { return { changes: reply.changes || [], summary: reply.changes && reply.changes.length ? `변경 ${reply.changes.length}건` : '변경 없음' }; }
+
+// ⑬ 등기부 해석 (모의 결과는 구조가 정해져 있어 그대로 읽어요)
+function parseRegistry(reply) { const r = reply.records; const people = [...new Set(Object.values(r).map((x) => `${x.rep}·${x.birth}`))]; return { records: r, summary: `대표 ${people.length}명(${people.join(', ')})` }; }
 
 // ⑧ 산정 기준표 해석
 function parseCriteriaReply(reply) { return { table: reply.table, summary: `기준율 ${pct(reply.table.baseRate, 0)}, 예외 ${reply.table.exceptions.length}건` }; }
@@ -45,7 +50,7 @@ function checkChangeEvidence(field, attachments) {
 function draft(kind, c) {
   switch (kind) {
     case 'inquiry_letter':
-      return `[${c.names}] 귀하\n\n판매장려금 정산 과정에서 아래 등록 정보가 서로 일치하는 것이 확인되어, 관계 확인을 위해 자료 제출을 요청드립니다. 이는 확인 절차이며 어떠한 판단을 전제로 하지 않습니다.\n\n${c.items.map((i) => `- ${i.label}: ${i.evidence.join(', ')}`).join('\n')}\n\n제출 기한: ${c.deadline}\n제출이 늦어지면 해당 장려금 지급이 확인 완료 후로 미뤄질 수 있습니다.`;
+      return c.letters.map((l) => `[${l.name}] 귀하\n\n판매장려금 정산 과정에서 귀사의 등록 정보가 다른 거래처와 일치하는 것이 확인되어, 관계 확인을 위해 아래 자료 제출을 요청드립니다. 이는 확인 절차이며 어떠한 판단을 전제로 하지 않습니다.\n\n${l.items.map((i) => `- ${i.label}: ${i.evidence.join(', ')}${i.partners && i.partners.length ? ' (상대 거래처와 함께 쓰는 계약서는 한쪽만 내도 됩니다)' : ''}`).join('\n')}\n\n제출 기한: ${c.deadline}`).join('\n\n────────\n\n');
     case 'supplement':
       return `[${c.names}] 귀하\n\n보내주신 자료 잘 받았습니다. 아래 자료가 빠져 있어 추가 제출을 부탁드립니다.\n\n${c.missing.map((m) => `- ${m}`).join('\n')}\n\n보완 기한: ${c.deadline}`;
     case 'approval_doc':
@@ -65,4 +70,4 @@ function draft(kind, c) {
   }
 }
 
-module.exports = { analyzeInquiryReply, parseHistoryReply, parseCriteriaReply, checkChangeEvidence, draft, CHANGE_REQUIRED };
+module.exports = { parseRegistry, analyzeInquiryReply, parseHistoryReply, parseCriteriaReply, checkChangeEvidence, draft, CHANGE_REQUIRED };

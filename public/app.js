@@ -40,12 +40,13 @@ function renderHeader() {
   $('btnRestore').disabled = !S.backup;
   $('btnRestore').title = S.backup ? `백업(사건 ${S.backup.count}건)으로 돌아가요` : '복원할 백업이 없어요';
 }
+const CANDK = { confirm: '소명 확인', supplement: '보완 요청', insufficient: '소명 불충분', registry_error: '등록정보 오류', same_owner: '실제 운영자 동일·차명 의심' };
 const EV_LABEL = {
   ADVANCE_DAY: '다음 영업일', RUN_CYCLE: '회차 접수', SEND_INQUIRY: '소명 요청', RESEND_INQUIRY: '소명 재요청', INQUIRY_REPLY: '소명 회신[모의]', JUDGE_INQUIRY: '소명 판정',
   AUDIT_REFER: '감사 의뢰', HOLD_NOTICE: '보류 통지', APPROVE: '결재', APPROVE_BATCH: '일괄 전결', BANK_INJECT: '은행 회신 주입[모의]', PAY_REGULAR: '정기 지급', PAY_EXTRA: '추가 지급',
   BANK_REJECT_RESOLVE: '반려 원인 확인', FIN_WARNING: '재무 마진 경고', SALES2_OPINION: '영업2팀 의견', CRITERIA_DECISION: '기준 재검토 결정', MARGIN_CHANGE: '마진 변경[모의]',
   CRITERIA_REPLY: '기준표 제공', CRITERIA_CONFIRM: '기준표 확인', HISTORY_REPLY: '과거 이력 회신', CAUSE_REPLY: '원인 확인', POST_REVIEW_DECISION: '사후 검토 결정',
-  POST_REVIEW_FIN_CHECK: '사후 검토 확정', CHANGE_REQUEST: '변경 요청', CHANGE_APPROVE: '변경 승인', CALLBACK: '콜백[모의]', SET_K: '경고선 계수 변경', MONTHLY_SIGN: '월간 보고 서명', BLOCKED_ATTEMPT: '차단됨',
+  POST_REVIEW_FIN_CHECK: '사후 검토 확정', REGISTRY_CHECK: '등기부 확인', IDENTITY_APPROVE: '동일인 판단 승인', CHANGE_REQUEST: '변경 요청', CHANGE_APPROVE: '변경 승인', CALLBACK: '콜백[모의]', SET_K: '경고선 계수 변경', MONTHLY_SIGN: '월간 보고 서명', BLOCKED_ATTEMPT: '차단됨',
 };
 
 function renderMetrics() {
@@ -127,7 +128,7 @@ function renderTab() {
     if (!S.cycle) { B.innerHTML = '<div class="empty">회차를 접수하면 그룹·결재자·지급 상태가 보여요.</div>'; return; }
     B.innerHTML = `<div class="muted small">접수 ${S.cycle.receivedAt} · 정기 지급일 ${S.cycle.payDay}(A-06) · 한도 ${won(2000000)}(그룹 합계 기준, R2·R3)</div>
     <table><tr><th>단위</th><th>일치 항목·신호</th><th class="num">합계</th><th>결재자</th><th>소명</th><th>결재</th><th>건별 상태</th></tr>
-    ${S.units.map((u) => `<tr class="${u.isGroup ? 'group' : ''}"><td><b>${esc(u.title)}</b></td><td>${esc(u.fields.join('·') || '-')}${u.s1.length ? ' <span class="badge b-warn">S1</span>' : ''}${u.rateSignal.length ? ' <span class="badge b-warn">율</span>' : ''}${u.warned.length ? ' <span class="badge b-bad">재무 경고</span>' : ''}${u.notice ? ' <span class="badge">보류 통지</span>' : ''}</td><td class="num">${won(u.sum)}</td><td>${esc(u.approver)}</td><td>${u.needsInquiry ? stBadge(u.caseStatus || '소명 필요') : (u.validCase ? '<span class="badge b-ok">확인</span>' : '-')}</td><td>${u.approval ? `${esc(u.approval.decisionLabel)} · ${esc(u.approval.approverName)} ${u.approval.date}` : '-'}</td><td>${u.items.map((i) => `${i.agency} ${won(i.amount)} ${stBadge(i.status)}${i.carry ? ` <span class="muted small">(${esc(i.carry)})</span>` : ''}`).join('<br>')}</td></tr>`).join('')}</table>`;
+    ${S.units.map((u) => `<tr class="${u.isGroup ? 'group' : ''}"><td><b>${esc(u.title)}</b></td><td>${esc(u.fields.join('·') || '-')}${u.s1.length ? ' <span class="badge b-warn">S1</span>' : ''}${u.rateSignal.length ? ' <span class="badge b-warn">율</span>' : ''}${u.warned.length ? ' <span class="badge b-bad">재무 경고</span>' : ''}${u.notice ? ' <span class="badge">보류 통지</span>' : ''}${u.isGroup ? (u.repUnverified ? ' <span class="badge b-warn">대표 동일인 미확인</span>' : ' <span class="badge b-ok">대표 동일인 확인</span>') : ''}</td><td class="num">${won(u.sum)}</td><td>${esc(u.approver)}</td><td>${u.needsInquiry ? stBadge(u.caseStatus || '소명 필요') : (u.validCase ? '<span class="badge b-ok">확인</span>' : '-')}</td><td>${u.approval ? `${esc(u.approval.decisionLabel)} · ${esc(u.approval.approverName)} ${u.approval.date}` : '-'}</td><td>${u.items.map((i) => `${i.agency} ${won(i.amount)} ${stBadge(i.status)}${i.carry ? ` <span class="muted small">(${esc(i.carry)})</span>` : ''}`).join('<br>')}</td></tr>`).join('')}</table>`;
     return;
   }
   if (tab === 'signals') {
@@ -151,11 +152,17 @@ function renderTab() {
     return;
   }
   if (tab === 'cases') {
-    B.innerHTML = S.cases.length ? S.cases.map((c) => `<div class="ev"><div class="t">${esc(c.title)} ${stBadge(c.statusLabel)} <span class="muted small">발송 ${c.sentAt} · 기한 ${c.deadline}${c.validUntil ? ` · 유효 ~${c.validUntil}` : ''} · 재요청 ${c.resends}회</span></div>
-      <div class="small muted">필수 증빙: ${c.required.map((r) => `${r.label}(${r.evidence.join(', ')})`).join(' / ')}</div>
-      ${c.letter ? `<pre class="doc">${esc(c.letter)}</pre>` : ''}
-      ${c.replies.map((r) => `<div class="small"><b>${r.date} 회신[모의]</b> ${esc(r.label)} — AI ② ${esc(r.analysis.summary)} → 후보 ${esc(r.analysis.candidate)} <span class="badge ${r.aiSource === 'gemini' ? 'b-ai' : ''}">${r.aiSource === 'gemini' ? 'Gemini' : '규칙'}</span></div>`).join('')}
-      ${c.judgments.map((j) => `<div class="small">${j.date} 판정 ${esc(j.decision)} · ${esc(uname(j.by))}${j.reason ? ` — ${esc(j.reason)}` : ''}</div>`).join('')}</div>`).join('') : '<div class="empty">아직 소명 사건이 없어요.</div>';
+    const byKey = Object.fromEntries(S.cases.map((c) => [c.key, c]));
+    const child = (c) => `<div class="ev" style="margin-left:${c.parent ? 16 : 0}px"><div class="t">${esc(c.title)} ${stBadge(c.statusLabel)} <span class="muted small">기한 ${c.deadline}${c.validUntil ? ` · 유효 ~${c.validUntil}` : ''} · 재요청 ${c.resends}회</span></div>
+      <div class="small muted">요청 증빙 ${c.requiredNames.length}개: ${c.required.map((r) => `${esc(r.label)} — ${esc(r.evidence.join(', '))}${r.partners && r.partners.length ? ' <span class="badge">공동 증빙</span>' : ''}`).join(' / ')}</div>
+      ${c.replies.map((r) => `<div class="small"><b>${r.date} 회신[모의]</b> ${esc(r.label)} — AI ② ${esc(r.analysis.summary)} → 후보 ${esc(CANDK[r.analysis.candidate] || r.analysis.candidate)} <span class="badge ${r.aiSource === 'gemini' ? 'b-ai' : ''}">${r.aiSource === 'gemini' ? 'Gemini' : '규칙'}</span>${r.analysis.items.filter((i) => /공동 증빙/.test(i.evidence || '')).map((i) => ` <span class="badge b-ok">${esc(i.name)}: ${esc(i.evidence)}</span>`).join('')}</div>`).join('')}
+      ${c.judgments.map((j) => `<div class="small">${j.date} 판정 ${esc(CANDK[j.decision] || j.decision)} · ${esc(uname(j.by))}${j.reason ? ` — ${esc(j.reason)}` : ''}</div>`).join('')}</div>`;
+    const groups = S.cases.filter((c) => c.kind === 'group');
+    const others = S.cases.filter((c) => c.kind === 'dissolution');
+    B.innerHTML = (groups.length || others.length) ? [
+      ...groups.map((g) => `<h3>${esc(g.title)} ${stBadge(g.statusLabel)} <span class="muted small">발송 ${g.sentAt} · 확인 ${(g.confirmed || []).join('·') || '없음'} · 한도·결재자는 그룹 합계 기준 그대로(R5)</span></h3>${g.letter ? `<details><summary class="small">발송한 요청서</summary><pre class="doc">${esc(g.letter)}</pre></details>` : ''}${g.children.map((k) => child(byKey[k])).join('')}`),
+      ...others.map((c) => `<h3>${esc(c.title)}</h3>${child(c)}`),
+    ].join('') : '<div class="empty">아직 소명 사건이 없어요.</div>';
     return;
   }
   if (tab === 'post') {
@@ -167,6 +174,8 @@ function renderTab() {
   }
   if (tab === 'ledger') {
     B.innerHTML = `<h3>거래처 정보 변경 (R31~R33)</h3>${S.changes.length ? `<table><tr><th>요청</th><th>내용</th><th>증빙(AI ⑩)</th><th>그룹 영향</th><th>상태</th></tr>${S.changes.map((c) => `<tr><td>${c.id}<br><span class="small muted">${c.date} ${esc(uname(c.requestedBy))}</span></td><td>${c.agency} ${esc(c.field)}<br>"${esc(c.from)}" → "${esc(c.to)}"</td><td>${esc(c.check.summary)}</td><td>${c.impact.dissolution ? `<span class="badge b-warn">있음</span> ${c.impact.leavers.join('·')} 이탈` : '없음'}</td><td>${stBadge({ fin_pending: '재무 승인 대기', callback_pending: '콜백 대기', applied: '반영 완료', rejected: '반려' }[c.status] || c.status)}${c.approvedBy ? `<br><span class="small muted">승인 ${esc(uname(c.approvedBy))}</span>` : ''}</td></tr>`).join('')}</table>` : '<div class="empty">아직 없음</div>'}
+    <h3>등기부 확인 (R38·R39)</h3>${S.ledger.registry ? `<div class="small">${esc(S.ledger.registry.date)} ${esc(uname(S.ledger.registry.by))} — ${esc(S.ledger.registry.label)} <span class="badge ${S.ledger.registry.aiSource === 'gemini' ? 'b-ai' : ''}">${S.ledger.registry.aiSource === 'gemini' ? 'Gemini' : '규칙'}</span></div><table><tr><th>대리점</th><th>대표(등기부)</th><th>대표 취임</th><th>현 주소 이전</th><th>계좌 등록</th></tr>${Object.entries(S.ledger.registry.records).map(([k, r]) => `<tr><td>${k}</td><td>${esc(r.rep)} ${esc(r.birth)}년생</td><td>${r.repSince}</td><td>${r.addressSince}</td><td>${r.accountSince}</td></tr>`).join('')}</table><div class="small">관계 시작(두 번째로 같아진 날): ${esc(S.ledger.registry.relationStart || '해당 없음')}</div>` : '<div class="empty">아직 확인 전 — 이름만 같은 대표는 같은 사람으로 추정 중이에요</div>'}
+    ${S.ledger.discrepancies.length ? `<div class="small"><span class="badge b-warn">날짜 불일치(R40)</span> ${S.ledger.discrepancies.map((d) => `${d.agency} ${esc(d.field)} 등기부 ${d.registry} / 이력 회신 ${d.history}`).join(', ')} → 등기부 우선</div>` : ''}
     <h3>관계 원장 v${S.ledger.version}</h3><table><tr><th>버전</th><th>날짜</th><th>사유</th></tr>${S.ledger.history.map((h) => `<tr><td>v${h.version}</td><td>${h.date}</td><td>${esc(h.reason)}</td></tr>`).join('')}</table>
     ${S.ledger.past.length ? `<div class="small muted">과거 버전(E-H): ${S.ledger.past.map((c) => `${c.agency} ${c.field} "${esc(c.from)}"→"${esc(c.to)}" ${c.effective}`).join(', ')}</div>` : ''}
     ${Object.keys(S.ledger.pendingDissolution).length ? `<div class="small"><span class="badge b-warn">변경 전 기준 유지(R33)</span> ${Object.entries(S.ledger.pendingDissolution).map(([a, pd]) => `${a} ← ${pd.preMembers.join('·')}${pd.resolvedFrom ? ` (${pd.resolvedFrom}부터 새 기준)` : ''}`).join(', ')}</div>` : ''}

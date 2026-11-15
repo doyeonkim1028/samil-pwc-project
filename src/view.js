@@ -8,6 +8,7 @@ const E = require('./engine');
 const ROLE = C.ROLE_LABEL;
 const DEC = { approve: '승인', partial: '일부 승인', reduce: '기준 근거 감액 승인', hold: '보류', reject: '반려' };
 const CAND = { confirm: '소명 확인', supplement: '보완 요청', insufficient: '소명 불충분', registry_error: '등록정보 오류' };
+const CAND_OWNER = { confirm: '관계 해소 확인(별도 운영)', supplement: '보완 요청', insufficient: '소명 불충분', same_owner: '실제 운영자 동일·차명 의심 → 감사 의뢰' };
 
 function agencyName(s, id) { const a = s.ledger.agencies[id]; return a ? `${id} ${a.name}` : id; }
 
@@ -23,7 +24,7 @@ function buildView(s, base, aiStatus) {
   const unitRows = units.map((u) => ({
     key: u.key, title: E.unitTitle(u), isGroup: u.isGroup, members: u.groupMembers,
     fields: u.fields.map((f) => E.FIELD_LABEL[f]), sum: u.sum, approver: ROLE[u.approverRole], approverRole: u.approverRole,
-    needsInquiry: u.needsInquiry, validCase: u.validCase, caseStatus: u.case ? E.caseStatusLabel(u.case.status) : null,
+    needsInquiry: u.needsInquiry, validCase: u.validCase, repUnverified: u.repUnverified, caseStatus: u.case ? E.caseStatusLabel(u.case.status) : null,
     approval: u.approval ? { ...u.approval, decisionLabel: DEC[u.approval.decision], approverName: (C.USERS.find((x) => x.id === u.approval.approverId) || {}).name } : null,
     s1: u.s1, rateSignal: u.rateSignal, warned: u.warned, notice: s.notices[u.key] || null,
     items: u.items.map((r) => {
@@ -77,7 +78,7 @@ function buildView(s, base, aiStatus) {
     cases: Object.values(s.cases).map((c) => ({ ...c, statusLabel: E.caseStatusLabel(c.status) })),
     postReview: s.postReview ? { ...s.postReview, ...pr } : null,
     changes: Object.values(s.changes),
-    ledger: { version: s.ledger.version, history: s.ledger.history, past: s.ledger.past, pendingDissolution: s.ledger.pendingDissolution },
+    ledger: { version: s.ledger.version, history: s.ledger.history, past: s.ledger.past, pendingDissolution: s.ledger.pendingDissolution, registry: s.ledger.registry || null, discrepancies: s.ledger.discrepancies || [], repKeys: Object.fromEntries(Object.values(s.ledger.agencies).filter((a) => a.rep_key).map((a) => [a.id, a.rep_key])) },
     rounds: s.rounds, audits: s.audits, exceptions: s.exceptions, blocked: s.blocked, monthlySigned: s.monthlySigned || null,
     log: [...s.log].reverse(),
     agencies: Object.values(s.ledger.agencies).map((a) => ({ id: a.id, name: a.name })),
@@ -92,35 +93,47 @@ function tasksFor(s, base, v) {
 
   if (!s.cycle) add('sales_support', { title: `${C.CYCLE_PERIOD} 정산 회차 접수`, detail: '장려금 신청 40건을 접수해요. 접수하면 그룹 판정·신호·경고선이 계산돼요.', actions: [{ label: '회차 접수', type: 'RUN_CYCLE', payload: { period: C.CYCLE_PERIOD }, primary: true }] });
 
+  if (s.cycle && !s.ledger.registry && units.some((u) => u.isGroup)) {
+    const gs = units.filter((u) => u.isGroup);
+    add('sales_support', { title: `대표자 동일인·관계 시작 확인(등기부) — ${gs.map((u) => u.title).join(', ')}`, detail: '이름만 같으면 같은 사람으로 추정해 묶었어요(R38). 등기부로 대표 생년·취임일, 주소 이전일, 계좌 등록일을 확인해요. 다른 사람이면 그룹이 다시 계산되고, 날짜는 1~5월 사후 검토에 쓰여요(R39). 확인 전에는 그룹 결재가 열리지 않아요.', form: [{ name: 'mockId', label: '[모의] 등기부 확인 결과', kind: 'select', options: Object.entries(M.REGISTRY_REPLIES).map(([k, x]) => [k, x.label]), default: 'same_all' }], actions: [{ label: '확인 결과 등록', type: 'REGISTRY_CHECK', payload: {}, primary: true }] });
+  }
+
   units.forEach((u) => {
     const cs = s.cases[u.key];
-    if (u.needsInquiry && !cs) add('sales_support', { title: `소명 요청 — ${u.title}`, detail: `합계 ${U.won(u.sum)} · 일치 ${u.fields.join('·') || '-'}${u.s1.length ? ' · 입금 신호' : ''}${u.rateSignal.length ? ' · 율 신호' : ''}`, draft: { kind: 'inquiry_letter', ref: u.key, field: 'text', label: 'AI ① 요청서 초안' }, actions: [{ label: '요청서 발송 승인', type: 'SEND_INQUIRY', payload: { unitKey: u.key }, primary: true, textField: 'text' }] });
+    if (u.needsInquiry && !cs) { const raw = E.cycleUnits(s, base).find((x) => x.key === u.key); add('sales_support', { title: `소명 요청 — ${u.title} (가게별 ${u.members.length}통)`, detail: `합계 ${U.won(u.sum)} · 가게마다 걸린 이유에 맞는 증빙만 요청해요: ${u.members.map((m) => `${m} ${E.agencyRequired(raw, m).names.length}개`).join(', ')}. 함께 쓰는 계약서는 한쪽이 내면 둘 다 인정해요.`, draft: { kind: 'inquiry_letter', ref: u.key, field: 'text', label: 'AI ① 요청서 초안' }, actions: [{ label: '요청서 발송 승인', type: 'SEND_INQUIRY', payload: { unitKey: u.key }, primary: true, textField: 'text' }] }); }
     if (u.needsInquiry && !s.notices[u.key]) add('sales2', { title: `보류 통지 — ${u.title}`, detail: '소명·결재가 끝날 때까지 정기 지급에서 빠져요. 대리점에 미리 알려요(R11).', draft: { kind: 'hold_notice', ref: u.key, field: 'text', label: 'AI ⑤ 통지문 초안' }, actions: [{ label: '통지 발송 승인', type: 'HOLD_NOTICE', payload: { unitKey: u.key }, primary: true, textField: 'text' }] });
-    const canApprove = !u.approval && (!u.needsInquiry || (cs && ['insufficient', 'carry', 'audit'].includes(cs.status)));
-    if (canApprove && u.approverRole === 'sales_exec') {
+    const canApprove = !u.approval && (!u.needsInquiry || (cs && cs.status === 'decided'));
+    const confirmedAg = cs && cs.confirmed ? cs.confirmed : u.members;
+    const kids = cs && cs.children ? cs.children.map((k) => s.cases[k]) : [];
+    if (canApprove && !u.repUnverified && u.approverRole === 'sales_exec') {
       add('sales_exec', {
         title: `결재 — ${u.title} ${U.won(u.sum)}`,
-        detail: `한도 ${U.won(C.LIMIT)} 초과 → 영업임원 결재(R3). 소명: ${u.caseStatus || '불필요'}${u.warned.length ? ' · 재무 마진 경고 있음' : ''}${s.criteria.table && s.criteria.table.status === 'confirmed' ? ' · 산정 기준표 확인됨' : ''}`,
+        detail: `한도 ${U.won(C.LIMIT)} 초과(그룹 합계 기준) → 영업임원 결재(R3). 가게별 소명: ${kids.length ? kids.map((k) => `${k.agency} ${E.caseStatusLabel(k.status)}`).join(', ') : (u.caseStatus || '불필요')}${u.warned.length ? ' · 재무 마진 경고 있음' : ''}${s.criteria.table && s.criteria.table.status === 'confirmed' ? ' · 산정 기준표 확인됨' : ''}`,
         draft: { kind: 'approval_doc', ref: u.key, field: 'doc', label: 'AI ④ 결재 문서 초안' },
         form: [
-          { name: 'decision', label: '결정', kind: 'select', options: [['approve', '승인'], ['partial', '일부 승인'], ['reduce', '기준 근거 감액 승인'], ['hold', '보류'], ['reject', '반려']], default: 'approve' },
-          { name: 'agencies', label: '일부 승인 대상', kind: 'multi', options: u.members.map((m) => [m, m]), default: u.members },
+          { name: 'decision', label: '결정', kind: 'select', options: [['approve', '전체 승인'], ['partial', '일부 승인'], ['reduce', '기준 근거 감액 승인'], ['hold', '보류'], ['reject', '반려']], default: confirmedAg.length === u.members.length ? 'approve' : (confirmedAg.length ? 'partial' : 'hold') },
+          { name: 'agencies', label: '일부 승인 대상(소명 확인된 곳)', kind: 'multi', options: u.members.map((m) => [m, `${m}${confirmedAg.includes(m) ? ' ✓' : ''}`]), default: confirmedAg },
           { name: 'reason', label: '사유', kind: 'text' },
         ],
         actions: [{ label: '결재', type: 'APPROVE', payload: { unitKey: u.key }, primary: true, textField: 'doc' }],
       });
     }
-    if (cs && ['carry', 'insufficient'].includes(cs.status)) add('sales_exec', { title: `감사 의뢰 판단 — ${u.title}`, detail: `소명 상태: ${E.caseStatusLabel(cs.status)}. 감사 의뢰는 조사 요청이지 부정 확정이 아니에요(R15).`, form: [{ name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '감사 의뢰', type: 'AUDIT_REFER', payload: { caseKey: cs.key } }] });
+    kids.filter((k) => ['carry', 'insufficient'].includes(k.status)).forEach((k) => add('sales_exec', { title: `감사 의뢰 판단 — ${k.title}`, detail: `소명 상태: ${E.caseStatusLabel(k.status)}. 감사 의뢰는 조사 요청이지 부정 확정이 아니에요(R15).`, form: [{ name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '감사 의뢰', type: 'AUDIT_REFER', payload: { caseKey: k.key } }] }));
   });
 
   const teamUnits = units.filter((u) => !u.approval && !u.needsInquiry && u.approverRole === 'sales_support');
   if (teamUnits.length) add('sales_support', { title: `전결 — 단독 ${teamUnits.length}건 ${U.won(U.sum(teamUnits.map((u) => u.sum)))}`, detail: '그룹이 아니고 한도 이하이며 신호가 없는 건이에요. 소명을 판정한 사람은 같은 건을 전결할 수 없어요(R29).', actions: [{ label: '일괄 전결', type: 'APPROVE_BATCH', payload: { unitKeys: teamUnits.map((u) => u.key) }, primary: true }] });
 
   Object.values(s.cases).forEach((c) => {
-    if (['requested', 'supplement'].includes(c.status)) add('external', { title: `[모의] 대리점 회신 입력 — ${c.title}`, detail: `기한 ${c.deadline}. 회신 유형을 고르면 AI ②가 증빙을 대조해요.`, form: [{ name: 'mockId', label: '회신 유형', kind: 'select', options: Object.entries(M.INQUIRY_REPLIES).filter(([k]) => (c.dissolution ? k === 'dissolution_proof' : k !== 'dissolution_proof')).map(([k, x]) => [k, x.label]), default: c.dissolution ? 'dissolution_proof' : (c.status === 'supplement' ? 'supplement_trust' : 'missing_trust') }], actions: [{ label: '회신 입력', type: 'INQUIRY_REPLY', payload: { caseKey: c.key }, primary: true }] });
+    if (c.kind === 'group') return;
+    const last = c.replies.length ? c.replies[c.replies.length - 1].analysis : null;
+    if (['requested', 'supplement'].includes(c.status)) {
+      const opts = M.replyOptions(c, last);
+      add('external', { title: `[모의] 대리점 회신 입력 — ${c.title}`, detail: `기한 ${c.deadline} · 요청 증빙 ${c.requiredNames.length}개${c.status === 'supplement' ? ` · 보완 요청: ${last.missing.join(', ')}` : ''}. 회신 유형을 고르면 AI ②가 증빙을 대조해요.`, form: [{ name: 'mockId', label: '회신 유형', kind: 'select', options: opts.map((k) => [k, M.REPLY_TYPES[k].label]), default: opts.includes('supplement') ? 'supplement' : opts[0] }], actions: [{ label: '회신 입력', type: 'INQUIRY_REPLY', payload: { caseKey: c.key }, primary: true }] });
+    }
     if (c.status === 'replied') {
       const an = c.replies[c.replies.length - 1].analysis;
-      add('sales_support', { title: `소명 판정 — ${c.title}`, detail: `AI ② ${an.summary} → 후보 "${CAND[an.candidate]}"`, analysis: an, draft: an.candidate === 'supplement' ? { kind: 'supplement', ref: c.key, field: 'text', label: 'AI ③ 보완 요청서 초안' } : null, form: [{ name: 'decision', label: '판정', kind: 'select', options: Object.entries(CAND), default: an.candidate }, { name: 'reason', label: '사유(후보와 다르면 필수)', kind: 'text' }], actions: [{ label: '판정', type: 'JUDGE_INQUIRY', payload: { caseKey: c.key }, primary: true, textField: 'text' }] });
+      add('sales_support', { title: `소명 판정 — ${c.title}`, detail: `AI ② ${an.summary} → 후보 "${(c.identity ? CAND_OWNER : CAND)[an.candidate]}"${c.identity ? ` · 남은 연결: ${c.links.join(', ')} (R41)` : ''}`, analysis: an, draft: an.candidate === 'supplement' ? { kind: 'supplement', ref: c.key, field: 'text', label: 'AI ③ 보완 요청서 초안' } : null, form: [{ name: 'decision', label: '판정', kind: 'select', options: Object.entries(c.identity ? CAND_OWNER : CAND), default: an.candidate }, { name: 'reason', label: '사유(후보와 다르면 필수)', kind: 'text' }], actions: [{ label: '판정', type: 'JUDGE_INQUIRY', payload: { caseKey: c.key }, primary: true, textField: 'text' }] });
     }
     if (c.status === 'no_reply') add('sales_support', { title: `재요청 — ${c.title}`, detail: '기한이 지났어요. 1회 재요청 후에도 없으면 1회 이월하고 영업임원이 판단해요(R14).', actions: [{ label: '재요청 발송', type: 'RESEND_INQUIRY', payload: { caseKey: c.key }, primary: true }] });
     if (c.status === 'registry_error' && c.registryHint && !Object.values(s.changes).some((x) => x.source === c.key)) add('sales_support', { title: `등록정보 정정 요청 — ${c.registryHint.agency}`, detail: `소명 회신에서 확인된 오류: ${E.FIELD_LABEL[c.registryHint.field]} → ${c.registryHint.newValue}. 9번 변경 트랙(재무팀 승인)으로 보내요.`, actions: [{ label: '변경 요청', type: 'CHANGE_REQUEST', payload: { agency: c.registryHint.agency, field: c.registryHint.field, value: c.registryHint.newValue, evidence: 'addr_proof', source: c.key, reason: '소명 회신에서 확인된 등록정보 오류' }, primary: true }] });
@@ -143,7 +156,8 @@ function tasksFor(s, base, v) {
     const manual = v.margin.rows.filter((r) => !r.candidate && !r.warned && r.erosion >= 0.8);
     if (manual.length) add('finance', { title: `수동 경고 검토 — ${manual.map((r) => r.agency).join('·')}`, detail: `분포 기준 후보는 아니지만 잠식률이 80% 이상이에요(${manual.map((r) => `${r.agency} ${U.pct(r.erosion, 0)}`).join(', ')}). 절대 수준을 보고 수동 경고할지 판단해요(R37).`, form: [{ name: 'addAgency', label: '수동 경고 대상', kind: 'select', options: manual.map((r) => [r.agency, r.agency]), default: manual[0].agency }, { name: 'addReason', label: '사유', kind: 'text' }], actions: [{ label: '수동 경고 발송', type: 'FIN_WARNING', payload: { form: true } }] });
   }
-  Object.values(s.changes).forEach((c) => {
+  Object.values(s.changes).filter((c) => c.kind === 'identity' && c.status === 'fin_pending').forEach((c) => add('finance', { title: `동일인 아님 승인 — ${c.agency}`, detail: `등기부: ${c.to}. 그룹 ${c.before.map((g) => g.join('·')).join(', ')} → ${c.after.map((g) => g.join('·')).join(', ') || '없음'} (이탈 ${c.impact.leavers.join('·')}). 승인하면 결재자·소명·사후 검토가 다시 계산돼요(R38·R6). 다만 예전 그룹과 주소·계좌·자금 연결이 남은 곳은 실제 운영자 확인 전까지 그룹을 유지해요(R41).`, form: [{ name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '승인', type: 'IDENTITY_APPROVE', payload: { changeId: c.id, decision: 'approve' }, primary: true }, { label: '반려', type: 'IDENTITY_APPROVE', payload: { changeId: c.id, decision: 'reject' } }] }));
+  Object.values(s.changes).filter((c) => c.kind !== 'identity').forEach((c) => {
     if (c.status === 'fin_pending') add('finance', { title: `거래처 정보 변경 승인 — ${c.agency} ${E.FIELD_LABEL[c.field]}`, detail: `"${c.from}" → "${c.to}" · 요청 ${(C.USERS.find((x) => x.id === c.requestedBy) || {}).name} · AI ⑩ ${c.check.summary} · 그룹 영향: ${c.impact.dissolution ? `있음(${c.impact.leavers.join('·') || '합계 한도 아래'} 이탈 → 관계 해소 소명, 변경 전 기준 유지)` : '없음'}`, form: [{ name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '승인', type: 'CHANGE_APPROVE', payload: { changeId: c.id, decision: 'approve' }, primary: true }, { label: '반려', type: 'CHANGE_APPROVE', payload: { changeId: c.id, decision: 'reject' } }] });
     if (c.status === 'callback_pending') add('finance', { title: `[모의] 계좌 변경 콜백 — ${c.agency}`, detail: `기존 등록 연락처로 확인해요(R32). 확인 전엔 새 계좌로 지급할 수 없어요. 기한 ${c.callbackDeadline}`, actions: [{ label: '확인 완료', type: 'CALLBACK', payload: { changeId: c.id, result: 'confirmed' }, primary: true }, { label: '요청 사실 부인', type: 'CALLBACK', payload: { changeId: c.id, result: 'denied' } }] });
   });
@@ -163,9 +177,9 @@ function tasksFor(s, base, v) {
   if (pr) {
     if (['requested', 'no_reply'].includes(pr.history.status)) add('sales_support', { title: '과거 마스터 변경 이력 회신', detail: `1~5월 당시에도 같은 그룹이었는지 확인해요(R21). 기한 ${pr.history.deadline}`, form: [{ name: 'mockId', label: '[모의] 이력 회신', kind: 'select', options: Object.entries(M.HISTORY_REPLIES).map(([k, x]) => [k, x.label]), default: 'no_change' }], actions: [{ label: '이력 회신', type: 'HISTORY_REPLY', payload: {}, primary: true }] });
     if (!pr.cause) add('sales_support', { title: '과거 승인 원인 확인', detail: '1~5월 전결 당시 그룹 합계를 알고 있었는지 답해요(R19·R20).', form: [{ name: 'cause', label: '원인', kind: 'select', options: [['unaware', '합계를 몰랐음(시스템 한계)'], ['aware', '알고 전결(권한 위반)']], default: 'unaware' }, { name: 'text', label: '설명', kind: 'text' }], actions: [{ label: '회신', type: 'CAUSE_REPLY', payload: {}, primary: true }] });
-    const gc = Object.values(s.cases).find((c) => c.key.startsWith('G:'));
-    const judged = gc && ['confirmed', 'insufficient', 'audit', 'carry'].includes(gc.status);
-    if (pr.cause && judged && (!pr.execDecision || (pr.finCheck && pr.finCheck.decision === 'return'))) add('sales_exec', { title: `사후 검토 결론 — ${v.postReview.items.filter((i) => i.scope === '대상').length}건 ${U.won(v.postReview.total)}`, detail: `${v.postReview.basis} · 원인: ${pr.cause.cause === 'unaware' ? '시스템 한계' : '권한 위반'} · 그룹 소명: ${E.caseStatusLabel(gc.status)}. 자동 회수는 없어요.`, draft: { kind: 'post_review_report', ref: 'post', field: 'report', label: 'AI ⑥ 사후 검토 보고서' }, form: [{ name: 'decision', label: '결정', kind: 'select', options: [['ratify', '사후 추인'], ['audit', '감사 의뢰']], default: pr.cause.cause === 'unaware' ? 'ratify' : 'audit' }, { name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '결정', type: 'POST_REVIEW_DECISION', payload: {}, primary: true, textField: 'report' }] });
+    const gc = Object.values(s.cases).find((c) => c.kind === 'group');
+    const judged = gc && ['confirmed', 'decided'].includes(gc.status);
+    if (pr.cause && judged && s.ledger.registry && (!pr.execDecision || (pr.finCheck && pr.finCheck.decision === 'return'))) add('sales_exec', { title: `사후 검토 결론 — ${v.postReview.items.filter((i) => i.scope === '대상').length}건 ${U.won(v.postReview.total)}`, detail: `${v.postReview.basis} · 원인: ${pr.cause.cause === 'unaware' ? '시스템 한계' : '권한 위반'} · 그룹 소명: ${E.caseStatusLabel(gc.status)}. 자동 회수는 없어요.`, draft: { kind: 'post_review_report', ref: 'post', field: 'report', label: 'AI ⑥ 사후 검토 보고서' }, form: [{ name: 'decision', label: '결정', kind: 'select', options: [['ratify', '사후 추인'], ['audit', '감사 의뢰']], default: pr.cause.cause === 'unaware' ? 'ratify' : 'audit' }, { name: 'reason', label: '사유', kind: 'text' }], actions: [{ label: '결정', type: 'POST_REVIEW_DECISION', payload: {}, primary: true, textField: 'report' }] });
   }
 
   // 회계
@@ -184,11 +198,11 @@ function draftContext(s, base, v, kind, ref) {
   switch (kind) {
     case 'inquiry_letter': {
       const raw = E.cycleUnits(s, base).find((u) => u.key === ref);
-      return { names: unit.members.map((m) => agencyName(s, m)).join(', '), items: E.requiredEvidence(raw), deadline: U.addBizDays(s.date, C.INQUIRY_DAYS) };
+      return { letters: raw.members.map((m) => ({ name: agencyName(s, m), items: E.agencyRequired(raw, m).sections })), deadline: U.addBizDays(s.date, C.INQUIRY_DAYS) };
     }
     case 'supplement': {
       const c = s.cases[ref]; const an = c.replies[c.replies.length - 1].analysis;
-      return { names: c.members.map((m) => agencyName(s, m)).join(', '), missing: an.missing, deadline: U.addBizDays(s.date, C.SUPP_DAYS) };
+      return { names: agencyName(s, c.agency), missing: an.missing, deadline: U.addBizDays(s.date, C.SUPP_DAYS) };
     }
     case 'hold_notice':
       return { names: unit.members.map((m) => agencyName(s, m)).join(', '), period: s.cycle.period, payDay: s.cycle.payDay, expected: U.addBizDays(U.addBizDays(s.date, C.INQUIRY_DAYS), C.EXTRA_DAYS) };
@@ -199,7 +213,7 @@ function draftContext(s, base, v, kind, ref) {
         title: unit.title, members: unit.members.map((m) => agencyName(s, m)).join(', '), sum: unit.sum, limit: C.LIMIT, approver: unit.approver,
         fields: unit.fields.join('·') || '없음', s1: unit.s1.length ? `${unit.s1.join('·')} 다른 거래처 계좌로 납부(S1)` : '없음',
         rate: unit.items.map((i) => { const m = v.margin.rows.find((r) => r.agency === i.agency); return `${i.agency} ${U.pct(i.rate, 1)}${m ? ` / 잠식 ${U.pct(m.erosion, 0)}` : ''}`; }).join(', '),
-        inquiry: c ? `${E.caseStatusLabel(c.status)}${c.replies.length ? ` — ${c.replies[c.replies.length - 1].analysis.summary}` : ''}` : '불필요',
+        inquiry: c ? (c.children || []).map((k) => { const ch = s.cases[k]; return `${ch.agency} ${E.caseStatusLabel(ch.status)}${ch.replies.length ? `(${ch.replies[ch.replies.length - 1].analysis.summary})` : ''}`; }).join('; ') : '불필요',
         warning: unit.warned.length ? `${unit.warned.join('·')} 재무팀 마진 경고` : '없음', criteria: crit || null,
         rows: unit.items.map((i) => i.id).join(', '),
       };
@@ -215,7 +229,7 @@ function draftContext(s, base, v, kind, ref) {
       return { targets: r.targets.join('·'), warning: w && w.message ? w.message.split('\n')[0] : `${r.targets.join('·')} 마진 잠식 경고`, sales2: r.sales2 ? r.sales2.text : '아직 없음' };
     }
     case 'post_review_report': {
-      const pr = v.postReview; const gc = Object.values(s.cases).find((c) => c.key.startsWith('G:'));
+      const pr = v.postReview; const gc = Object.values(s.cases).find((c) => c.kind === 'group');
       return { periods: '2026-01~05', count: pr.items.filter((i) => i.scope === '대상').length, total: pr.total, basis: pr.basis, cause: pr.cause ? (pr.cause.cause === 'unaware' ? '합계를 몰랐음(시스템 한계)' : '알고 전결(권한 위반)') : '미확인', inquiry: gc ? E.caseStatusLabel(gc.status) : '없음', candidate: pr.cause && pr.cause.cause === 'aware' ? '감사 의뢰' : '사후 추인' };
     }
     case 'monthly_report':
